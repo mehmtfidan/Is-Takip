@@ -1,0 +1,942 @@
+@import "tailwindcss";
+
+/* Temel ayarlar */
+:root {
+  font-family: "Trebuchet MS", "Aptos", sans-serif;
+  color: #20352d;
+  background: #f2f1e9;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  min-width: 320px;
+  width: 100%;
+  overflow-x: hidden;
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+  min-height: 100vh;
+  width: 100%;
+  overflow-x: hidden;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+}
+
+button,
+select {
+  cursor: pointer;
+}
+
+button,
+input,
+textarea,
+select {
+  max-width: 100%;
+}
+
+img,
+svg {
+  max-width: 100%;
+}
+
+/* Ana yerleşim */
+.app-shell {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  min-height: 100vh;
+  width: 100%;
+  background: #f4f3ed;
+}
+
+.sidebar {
+  min-width: 0;
+  padding: 28px 18px;
+  background: #20352d;
+  color: white;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 38px;
+}
+
+.brand span {
+  display: grid;
+  place-items: center;
+  flex: 0 0 34px;
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  background: #ba563c;
+}
+
+.sidebar nav {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sidebar nav button {
+  border: 0;
+  text-align: left;
+  color: #cbd3ce;
+  text-decoration: none;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: transparent;
+  white-space: nowrap;
+}
+
+.sidebar nav button.active {
+  color: white;
+  background: #31483f;
+}
+
+.content {
+  min-width: 0;
+  width: 100%;
+  padding: 36px clamp(24px, 5vw, 72px);
+}
+
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  min-width: 0;
+}
+
+.topbar h1 {
+  margin: 4px 0 0;
+  font-family: "Palatino Linotype", Georgia, serif;
+  font-size: 42px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.topbar p {
+  margin: 0;
+  color: #78877e;
+  font-size: 13px;
+}
+
+.account {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  color: #65756b;
+  font-size: 13px;
+}
+
+.account button {
+  border: 1px solid #d6d9d1;
+  border-radius: 7px;
+  padding: 7px 9px;
+  background: white;
+  color: #20352d;
+}
+
+/* Gmail bağlantısı ve tarama alanı */
+.gmail-panel {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+  min-width: 0;
+  margin: 18px 0;
+  padding: 14px 16px;
+  border: 1px solid #dedfd6;
+  border-radius: 12px;
+  background: white;
+}
+
+.gmail-panel > div {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.gmail-panel span {
+  color: #65756b;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.gmail-panel button {
+  border: 0;
+  border-radius: 8px;
+  padding: 9px 12px;
+  background: #20352d;
+  color: white;
+}
+
+.gmail-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.gmail-actions select {
+  min-width: 0;
+  border: 1px solid #d6d9d1;
+  border-radius: 8px;
+  padding: 8px;
+  background: white;
+}
+
+.sync-status {
+  flex-basis: 100%;
+  color: #65756b;
+  overflow-wrap: anywhere;
+}
+
+.mailbox-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin: 18px 0;
+}
+
+.mailbox-stats article {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid #dedfd6;
+  border-radius: 12px;
+  background: white;
+}
+
+.mailbox-stats strong {
+  font-size: 26px;
+}
+
+.mailbox-stats span {
+  color: #65756b;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.scanned-mails {
+  min-width: 0;
+  margin: 18px 0 28px;
+}
+
+.section-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+
+.section-heading h2 {
+  margin: 0 0 10px;
+  font-family: "Palatino Linotype", Georgia, serif;
+}
+
+.section-heading span {
+  color: #65756b;
+  font-size: 12px;
+}
+
+.mail-row {
+  display: grid;
+  grid-template-columns: 82px minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: start;
+  min-width: 0;
+  padding: 13px 14px;
+  border: 1px solid #dedfd6;
+  border-top: 0;
+  background: white;
+}
+
+.mail-row:first-of-type {
+  border-top: 1px solid #dedfd6;
+  border-radius: 12px 12px 0 0;
+}
+
+.mail-row:last-of-type {
+  border-radius: 0 0 12px 12px;
+}
+
+.mail-folder {
+  width: max-content;
+  max-width: 100%;
+  padding: 4px 7px;
+  border-radius: 999px;
+  background: #edf1ee;
+  color: #42564d;
+  font-size: 11px;
+}
+
+.mail-folder.sent {
+  background: #fff1d6;
+  color: #835e14;
+}
+
+.mail-content {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.mail-content strong,
+.mail-content span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mail-content span,
+.mail-row time {
+  color: #65756b;
+  font-size: 12px;
+}
+
+.mail-content p {
+  margin: 4px 0 0;
+  color: #65756b;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.email-review,
+.email-activities {
+  min-width: 0;
+  margin: 18px 0 28px;
+}
+
+.review-row {
+  display: grid;
+  grid-template-columns: 58px minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: start;
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid #dedfd6;
+  border-top: 0;
+  background: white;
+}
+
+.review-row:first-of-type {
+  border-top: 1px solid #dedfd6;
+  border-radius: 12px 12px 0 0;
+}
+
+.review-row:last-of-type {
+  border-radius: 0 0 12px 12px;
+}
+
+.review-confidence {
+  display: grid;
+  place-items: center;
+  height: 42px;
+  border-radius: 50%;
+  background: #edf1ee;
+  font-weight: 700;
+}
+
+.review-content {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.review-content strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.review-content span,
+.review-content small {
+  color: #65756b;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.review-content p {
+  margin: 2px 0;
+  color: #20352d;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.review-status {
+  padding: 5px 8px;
+  border-radius: 999px;
+  background: #fff1d6;
+  color: #835e14;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+/* Giriş ve bildirim alanları */
+.login-panel {
+  width: 100%;
+  max-width: 560px;
+  margin: 42px 0;
+  padding: 32px;
+  border: 1px solid #dedfd6;
+  border-radius: 14px;
+  background: white;
+}
+
+.login-panel h2 {
+  margin: 0 0 8px;
+  font-family: "Palatino Linotype", Georgia, serif;
+  font-size: 28px;
+}
+
+.login-panel p {
+  color: #65756b;
+  overflow-wrap: anywhere;
+}
+
+.login-panel button {
+  border: 0;
+  border-radius: 8px;
+  padding: 11px 16px;
+  background: #ba563c;
+  color: white;
+  font-weight: 700;
+}
+
+.notice {
+  margin: 18px 0;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: #fff0e9;
+  color: #8b3d29;
+  overflow-wrap: anywhere;
+}
+
+/* İstatistikler */
+.stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  margin: 28px 0;
+}
+
+.stats article {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding: 18px;
+  border: 1px solid #dedfd6;
+  border-radius: 12px;
+  background: white;
+}
+
+.stats strong {
+  font-size: 28px;
+}
+
+.stats span {
+  color: #65756b;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+/* Başvuru çalışma alanı */
+.workspace {
+  display: grid;
+  grid-template-columns: minmax(260px, 340px) minmax(0, 1fr);
+  gap: 20px;
+  min-width: 0;
+}
+
+.gmail-proposals {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid #dedfd6;
+  border-radius: 12px;
+  background: white;
+}
+
+.application-counts {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.application-counts article {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid #dedfd6;
+  border-radius: 10px;
+  background: white;
+}
+
+.application-counts strong {
+  font-size: 24px;
+}
+
+.application-counts span {
+  color: #65756b;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.gmail-proposals h2 {
+  margin: 0 0 4px;
+  font-size: 18px;
+}
+
+.gmail-proposal {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  padding: 10px;
+  border-radius: 8px;
+  background: #f7f7f2;
+}
+
+.gmail-proposal span,
+.gmail-proposal small {
+  color: #65756b;
+  overflow-wrap: anywhere;
+}
+
+.application-form {
+  display: grid;
+  gap: 12px;
+  align-content: start;
+  min-width: 0;
+  padding: 20px;
+  border-radius: 14px;
+  background: #20352d;
+  color: white;
+}
+
+.application-form h2 {
+  margin: 0 0 4px;
+  font-size: 18px;
+}
+
+.application-form label {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  font-size: 12px;
+  color: #dce3df;
+}
+
+.application-form input,
+.application-form textarea,
+.application-form select {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  border-radius: 7px;
+  padding: 9px 10px;
+  background: white;
+  color: #20352d;
+}
+
+.application-form textarea {
+  resize: vertical;
+}
+
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.application-form button {
+  border: 0;
+  border-radius: 8px;
+  padding: 11px;
+  background: #ba563c;
+  color: white;
+  font-weight: 700;
+}
+
+.application-list {
+  min-width: 0;
+}
+
+.filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 180px;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.filters input,
+.filters select {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid #d8dad2;
+  border-radius: 8px;
+  padding: 10px;
+  background: white;
+}
+
+.application-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+  margin-bottom: 10px;
+  padding: 16px;
+  border: 1px solid #dedfd6;
+  border-radius: 12px;
+  background: white;
+}
+
+.application-card > * {
+  min-width: 0;
+}
+
+.application-card h3 {
+  margin: 0 0 3px;
+  overflow-wrap: anywhere;
+}
+
+.application-card p {
+  margin: 0;
+  color: #65756b;
+  overflow-wrap: anywhere;
+}
+
+.status {
+  width: max-content;
+  max-width: 100%;
+  padding: 5px 8px;
+  border-radius: 999px;
+  background: #edf1ee;
+  color: #42564d;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.status.interview {
+  background: #fff1d6;
+  color: #835e14;
+}
+
+.status.offer {
+  background: #dff3e7;
+  color: #286044;
+}
+
+.status.rejected {
+  background: #f8dfdc;
+  color: #8a3d33;
+}
+
+.card-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.card-actions button {
+  border: 1px solid #d6d9d1;
+  border-radius: 7px;
+  padding: 7px 9px;
+  background: white;
+}
+
+.card-actions .danger {
+  color: #9a4435;
+}
+
+.empty {
+  color: #65756b;
+  text-align: center;
+  padding: 30px;
+}
+
+/* Tablet ve dar dizüstü ekranlar */
+@media (max-width: 1100px) {
+  .content {
+    padding-right: 28px;
+    padding-left: 28px;
+  }
+
+  .workspace {
+    grid-template-columns: minmax(230px, 300px) minmax(0, 1fr);
+    gap: 16px;
+  }
+
+  .application-card {
+    gap: 10px;
+  }
+}
+
+/* Tablet */
+@media (max-width: 900px) {
+  .app-shell {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .sidebar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 14px 20px;
+  }
+
+  .brand {
+    flex: 0 0 auto;
+    margin: 0;
+  }
+
+  .sidebar nav {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 100%;
+    overflow-x: auto;
+    padding: 2px 0 6px;
+    scrollbar-width: thin;
+  }
+
+  .sidebar nav button {
+    flex: 0 0 auto;
+  }
+
+  .workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .application-form,
+  .application-list {
+    width: 100%;
+  }
+}
+
+/* Telefon */
+@media (max-width: 600px) {
+  .content {
+    padding: 20px 14px 28px;
+  }
+
+  .sidebar {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+    padding: 13px 14px 10px;
+  }
+
+  .brand {
+    margin: 0;
+  }
+
+  .sidebar nav {
+    width: 100%;
+    gap: 6px;
+    margin: 0 -2px;
+    padding: 0 2px 6px;
+  }
+
+  .sidebar nav button {
+    padding: 9px 11px;
+    font-size: 13px;
+  }
+
+  .topbar {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .topbar h1 {
+    font-size: clamp(30px, 8vw, 38px);
+    line-height: 1.12;
+  }
+
+  .account {
+    width: 100%;
+    flex-wrap: wrap;
+    gap: 8px;
+    overflow-wrap: anywhere;
+  }
+
+  .gmail-panel {
+    align-items: stretch;
+    padding: 13px;
+  }
+
+  .gmail-panel > div {
+    width: 100%;
+  }
+
+  .gmail-actions {
+    width: 100%;
+  }
+
+  .gmail-actions button,
+  .gmail-actions select {
+    flex: 1 1 auto;
+  }
+
+  .stats,
+  .mailbox-stats,
+  .application-counts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 9px;
+  }
+
+  .stats article,
+  .mailbox-stats article,
+  .application-counts article {
+    padding: 12px;
+  }
+
+  .stats strong,
+  .mailbox-stats strong {
+    font-size: 22px;
+  }
+
+  .application-counts strong {
+    font-size: 21px;
+  }
+
+  .mail-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 7px;
+    padding: 12px;
+  }
+
+  .mail-row time {
+    grid-column: auto;
+  }
+
+  .mail-content strong,
+  .mail-content span {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .review-row {
+    grid-template-columns: 42px minmax(0, 1fr);
+    gap: 9px;
+    padding: 12px;
+  }
+
+  .review-confidence {
+    height: 38px;
+    font-size: 12px;
+  }
+
+  .review-status {
+    grid-column: 2;
+    width: max-content;
+    max-width: 100%;
+    white-space: normal;
+  }
+
+  .section-heading {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .login-panel {
+    margin: 24px 0;
+    padding: 22px 18px;
+  }
+
+  .login-panel h2 {
+    font-size: 25px;
+  }
+
+  .form-grid,
+  .filters {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .application-card {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: start;
+    gap: 10px;
+    padding: 13px;
+  }
+
+  .application-card .status {
+    grid-column: 1;
+  }
+
+  .card-actions {
+    grid-column: 1;
+    width: 100%;
+  }
+
+  .card-actions button {
+    flex: 1 1 auto;
+  }
+
+  .empty {
+    padding: 22px 12px;
+  }
+}
+
+/* Çok dar telefonlar */
+@media (max-width: 380px) {
+  .content {
+    padding-right: 11px;
+    padding-left: 11px;
+  }
+
+  .stats,
+  .mailbox-stats,
+  .application-counts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .gmail-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .gmail-actions button,
+  .gmail-actions select {
+    width: 100%;
+  }
+
+  .application-form {
+    padding: 16px 13px;
+  }
+
+  .review-row {
+    grid-template-columns: 36px minmax(0, 1fr);
+  }
+}
