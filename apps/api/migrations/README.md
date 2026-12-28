@@ -1,0 +1,1 @@
+Faz 0 intentionally has no application schema. Add ordered SQL migrations when a later approved phase introduces database-backed product behavior.

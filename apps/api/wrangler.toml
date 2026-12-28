@@ -1,0 +1,12 @@
+name = "iskanka-api"
+main = "src/index.ts"
+compatibility_date = "2026-12-25"
+
+[vars]
+APP_ENV = "development"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "iskanka-local"
+database_id = "local"
+migrations_dir = "migrations"

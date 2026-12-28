@@ -1,0 +1,18 @@
+name = "iskanka-api-test"
+main = "src/index.ts"
+compatibility_date = "2026-12-25"
+
+[vars]
+APP_ENV = "test"
+
+[assets]
+directory = "../web/dist"
+binding = "ASSETS"
+run_worker_first = true
+not_found_handling = "single-page-application"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "iskanka-test"
+database_id = "1d35088f-5069-41bc-9ccb-7982f835edd1"
+migrations_dir = "migrations"
