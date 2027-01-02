@@ -398,7 +398,19 @@ app.get("/api/gmail/status", async (context) => {
   const account = await context.env.DB.prepare(
     "SELECT provider_email, status, updated_at FROM mail_accounts WHERE user_id = ?",
   ).bind(session.user_id).first<{ provider_email: string; status: string; updated_at: string }>();
-  return context.json(account ? { connected: account.status === "connected", account } : { connected: false });
+  const sync = account
+    ? await context.env.DB.prepare(
+      "SELECT last_sync_at, last_success_at, status, error FROM sync_state WHERE user_id = ?",
+    ).bind(session.user_id).first<{
+      last_sync_at: string | null;
+      last_success_at: string | null;
+      status: string;
+      error: string | null;
+    }>()
+    : null;
+  return context.json(account
+    ? { connected: account.status === "connected", account, sync: sync ?? null }
+    : { connected: false, sync: null });
 });
 
 app.get("/api/gmail/messages", async (context) => {
@@ -411,19 +423,28 @@ app.get("/api/gmail/messages", async (context) => {
   const account = await context.env.DB.prepare(
     "SELECT id FROM mail_accounts WHERE user_id = ?",
   ).bind(session.user_id).first<{ id: string }>();
-  if (!account) return context.json({ inboxCount: 0, sentCount: 0, messages: [] });
+  const offset = Number(context.req.query("offset") ?? "0");
+  if (!Number.isSafeInteger(offset) || offset < 0) {
+    return context.json({ error: "offset must be a non-negative integer" }, 400);
+  }
+  if (!account) return context.json({ inboxCount: 0, sentCount: 0, totalCount: 0, offset, messages: [] });
 
   const counts = await context.env.DB.prepare(
     "SELECT folder, COUNT(*) AS count FROM email_messages WHERE mail_account_id = ? GROUP BY folder",
   ).bind(account.id).all<{ folder: string; count: number }>();
   const countMap = new Map((counts.results ?? []).map((row) => [row.folder, Number(row.count)]));
+  const total = await context.env.DB.prepare(
+    "SELECT COUNT(*) AS count FROM email_messages WHERE mail_account_id = ?",
+  ).bind(account.id).first<{ count: number }>();
   const messages = await context.env.DB.prepare(
-    "SELECT id, provider_message_id, sender, recipients, subject, internal_date, snippet, folder FROM email_messages WHERE mail_account_id = ? ORDER BY internal_date DESC LIMIT 50",
-  ).bind(account.id).all();
+    "SELECT id, provider_message_id, provider_thread_id, sender, recipients, subject, internal_date, snippet, folder FROM email_messages WHERE mail_account_id = ? ORDER BY internal_date DESC LIMIT 50 OFFSET ?",
+  ).bind(account.id, offset).all();
 
   return context.json({
     inboxCount: countMap.get("inbox") ?? 0,
     sentCount: countMap.get("sent") ?? 0,
+    totalCount: Number(total?.count ?? 0),
+    offset,
     messages: messages.results ?? [],
   });
 });
@@ -588,7 +609,7 @@ app.post("/api/gmail/classify", async (context) => {
     } else {
       await context.env.DB.prepare(
         "UPDATE email_messages SET message_type = ?, confidence = ?, suggested_status = ?, evidence = ?, company = ?, role = ?, application_id = ?, classified_at = ? WHERE id = ? AND review_status = 'pending'",
-      ).bind(result.messageType, result.confidence, result.suggestedStatus, result.evidence, inferredCompany, inferredRole, matches.length === 1 ? matches[0].id : null, classifiedAt, message.id).run();
+      ).bind(result.messageType, result.confidence, result.suggestedStatus, result.evidence, inferredCompany, inferredRole, ambiguousMatch ? null : linkedApplication?.id ?? null, classifiedAt, message.id).run();
     }
     classified += 1;
   }
@@ -607,14 +628,8 @@ app.post("/api/gmail/review/:id/:action", async (context) => {
   const action = context.req.param("action");
   if (action !== "approve" && action !== "dismiss") return context.notFound();
   const message = await context.env.DB.prepare(
-    "SELECT review_status, suggested_status, message_type, internal_date, application_id FROM email_messages WHERE id = ? AND user_id = ?",
-  ).bind(id, session.user_id).first<{
-    review_status: string;
-    suggested_status: string | null;
-    message_type: string | null;
-    internal_date: string | null;
-    application_id: string | null;
-  }>();
+    "SELECT review_status, application_id FROM email_messages WHERE id = ? AND user_id = ?",
+  ).bind(id, session.user_id).first<{ review_status: string; application_id: string | null }>();
   if (!message) return context.json({ error: "message not found" }, 404);
 
   const targetStatus = action === "approve" ? "approved" : "dismissed";
@@ -652,44 +667,24 @@ app.post("/api/gmail/review/:id/:action", async (context) => {
     "UPDATE email_messages SET review_status = 'approved', application_id = ? WHERE id = ? AND user_id = ? AND review_status = 'pending'",
   ).bind(applicationId, id, session.user_id);
 
-  let applicationId: string;
-  if (body.applicationId !== undefined) {
-    if (typeof body.applicationId !== "string" || !body.applicationId) {
-      return context.json({ error: "invalid applicationId" }, 400);
-    }
-    applicationId = body.applicationId;
-    const existing = await context.env.DB.prepare(
-      "SELECT status FROM applications WHERE id = ? AND user_id = ?",
-    ).bind(applicationId, session.user_id).first<{ status: string }>();
-    if (!existing) return context.json({ error: "application not found" }, 404);
-
-    const statements = status && status !== existing.status
-      ? [
-        addEvent(applicationId, existing.status, status),
-        context.env.DB.prepare(
-          `UPDATE applications SET status = ?, updated_at = ? WHERE id = ? AND user_id = ? AND ${pendingMessage}`,
-        ).bind(status, now, applicationId, session.user_id, id, session.user_id),
-      ]
-      : [];
-    await context.env.DB.batch([...statements, markApproved(applicationId)]);
-  } else {
-    const company = typeof body.company === "string" ? body.company.trim() : "";
-    const role = typeof body.role === "string" ? body.role.trim() : "";
-    if (!company || !role) return context.json({ error: "company and role are required" }, 400);
-
-    applicationId = crypto.randomUUID();
-    const suggestedStatus = message.suggested_status;
-    const newStatus = status
-      ?? (suggestedStatus && applicationStatuses.some((allowed) => allowed === suggestedStatus) ? suggestedStatus : "applied");
-    const appliedAt = message.message_type === "application_received" ? message.internal_date?.slice(0, 10) ?? null : null;
-    await context.env.DB.batch([
-      context.env.DB.prepare(
-        `INSERT INTO applications (id, company, role, source, applied_at, status, created_at, updated_at, user_id) SELECT ?, ?, ?, 'Gmail', ?, ?, ?, ?, ? WHERE ${pendingMessage}`,
-      ).bind(applicationId, company, role, appliedAt, newStatus, now, now, session.user_id, id, session.user_id),
-      addEvent(applicationId, null, newStatus),
-      markApproved(applicationId),
-    ]);
+  if (typeof body.applicationId !== "string" || !body.applicationId) {
+    return context.json({ error: "applicationId is required; unconfirmed messages cannot create applications" }, 400);
   }
+  const applicationId = body.applicationId;
+  const existing = await context.env.DB.prepare(
+    "SELECT status FROM applications WHERE id = ? AND user_id = ?",
+  ).bind(applicationId, session.user_id).first<{ status: string }>();
+  if (!existing) return context.json({ error: "application not found" }, 404);
+
+  const statements = status && status !== existing.status
+    ? [
+      addEvent(applicationId, existing.status, status),
+      context.env.DB.prepare(
+        `UPDATE applications SET status = ?, updated_at = ? WHERE id = ? AND user_id = ? AND ${pendingMessage}`,
+      ).bind(status, now, applicationId, session.user_id, id, session.user_id),
+    ]
+    : [];
+  await context.env.DB.batch([...statements, markApproved(applicationId)]);
 
   const saved = await context.env.DB.prepare(
     "SELECT application_id FROM email_messages WHERE id = ? AND user_id = ?",
@@ -725,11 +720,37 @@ app.get("/api/gmail/activities", async (context) => {
   const account = await context.env.DB.prepare(
     "SELECT id FROM mail_accounts WHERE user_id = ?",
   ).bind(session.user_id).first<{ id: string }>();
-  if (!account) return context.json({ messages: [] });
-  const messages = await context.env.DB.prepare(
-    "SELECT id, sender, subject, snippet, folder, internal_date, message_type, confidence, suggested_status, evidence, company, role, application_id FROM email_messages WHERE mail_account_id = ? AND message_type IN ('viewed','document_request','interview','offer','rejected') AND confidence >= 70 AND review_status = 'pending' ORDER BY confidence DESC, internal_date DESC LIMIT 100",
-  ).bind(account.id).all();
-  return context.json({ messages: messages.results ?? [] });
+  const messages = account
+    ? await context.env.DB.prepare(
+      `SELECT email_messages.id, email_messages.provider_message_id, email_messages.provider_thread_id,
+              email_messages.sender, email_messages.subject, email_messages.snippet, email_messages.folder,
+              email_messages.internal_date, email_messages.message_type, email_messages.confidence,
+              email_messages.suggested_status, email_messages.evidence,
+              COALESCE(email_messages.company, applications.company) AS company,
+              COALESCE(email_messages.role, applications.role) AS role,
+              email_messages.application_id, email_messages.review_status,
+              applications.status AS application_status
+       FROM email_messages
+       LEFT JOIN applications ON applications.id = email_messages.application_id
+         AND applications.user_id = email_messages.user_id
+       WHERE email_messages.mail_account_id = ?
+         AND email_messages.message_type IN ('application_received','in_review','viewed','document_request','interview','offer','rejected')
+         AND email_messages.confidence >= 70
+         AND email_messages.review_status != 'dismissed'
+       ORDER BY email_messages.internal_date DESC LIMIT 100`,
+    ).bind(account.id).all()
+    : { results: [] };
+  const events = await context.env.DB.prepare(
+    `SELECT application_events.id, application_events.event_type, application_events.old_status,
+            application_events.new_status, application_events.created_at,
+            applications.id AS application_id, applications.company, applications.role,
+            applications.status AS application_status
+     FROM application_events
+     JOIN applications ON applications.id = application_events.application_id
+     WHERE applications.user_id = ?
+     ORDER BY application_events.created_at DESC`,
+  ).bind(session.user_id).all();
+  return context.json({ messages: messages.results ?? [], events: events.results ?? [] });
 });
 
 app.post("/api/gmail/disconnect", async (context) => {

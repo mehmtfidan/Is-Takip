@@ -186,13 +186,12 @@ describe("Gmail synchronization", () => {
 });
 
 describe("Gmail review", () => {
-  const newApplication = { company: "Acme", role: "Frontend" };
-
-  it("creates a single application when the same message is approved twice", async () => {
-    expect((await call("a", "/api/gmail/review/e-a/approve", newApplication)).status).toBe(200);
-    expect((await call("a", "/api/gmail/review/e-a/approve", newApplication)).status).toBe(200);
-    expect(count("applications")).toBe(1);
-    expect(count("application_events")).toBe(1);
+  it("does not create an application from an unconfirmed email", async () => {
+    const response = await call("a", "/api/gmail/review/e-a/approve", { company: "Acme", role: "Frontend" });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: expect.stringContaining("unconfirmed messages cannot create applications") });
+    expect(count("applications")).toBe(0);
+    expect(count("application_events")).toBe(0);
   });
 
   it("rejects malformed or non-object review request bodies", async () => {
@@ -208,8 +207,9 @@ describe("Gmail review", () => {
   });
 
   it("does not expose another user's message or application", async () => {
-    expect((await call("a", "/api/gmail/review/e-b/approve", newApplication)).status).toBe(404);
-    await call("b", "/api/gmail/review/e-b/approve", newApplication);
+    expect((await call("a", "/api/gmail/review/e-b/approve", { applicationId: "app-b" })).status).toBe(404);
+    db.sqlite.exec("INSERT INTO applications (id, company, role, status, created_at, updated_at, user_id) VALUES ('app-b', 'Acme', 'Frontend', 'applied', '2027', '2027', 'b')");
+    expect((await call("b", "/api/gmail/review/e-b/approve", { applicationId: "app-b" })).status).toBe(200);
     const application = db.sqlite.prepare("SELECT id FROM applications WHERE user_id = 'b'").get() as { id: string };
     expect((await call("a", "/api/gmail/review/e-a/approve", { applicationId: application.id })).status).toBe(404);
   });
@@ -227,8 +227,80 @@ describe("Gmail review", () => {
 
   it("dismisses a message and prevents later approval", async () => {
     expect((await call("a", "/api/gmail/review/e-a/dismiss")).status).toBe(200);
-    expect((await call("a", "/api/gmail/review/e-a/approve", newApplication)).status).toBe(409);
+    expect((await call("a", "/api/gmail/review/e-a/approve", { applicationId: "app-a" })).status).toBe(409);
     expect(count("applications")).toBe(0);
+  });
+});
+
+describe("Gmail message and activity views", () => {
+  it("reports the last successful Gmail sync separately from account connection time", async () => {
+    db.sqlite.prepare(
+      "INSERT INTO sync_state (id, user_id, mail_account_id, status, last_sync_at, last_success_at, error, updated_at) VALUES ('sync-a', 'a', 'm-a', 'idle', '2027-01-02T10:00:00.000Z', '2027-01-02T10:00:00.000Z', NULL, '2027')",
+    ).run();
+
+    const response = await call("a", "/api/gmail/status", undefined, "GET");
+    expect(await response.json()).toMatchObject({
+      connected: true,
+      account: { provider_email: "a@example.com" },
+      sync: {
+        status: "idle",
+        last_success_at: "2027-01-02T10:00:00.000Z",
+        error: null,
+      },
+    });
+  });
+
+  it("paginates all synced candidate messages without mixing users", async () => {
+    const insert = db.sqlite.prepare(
+      "INSERT INTO email_messages (id, mail_account_id, user_id, provider_message_id, folder, created_at) VALUES (?, 'm-a', 'a', ?, 'inbox', '2027')",
+    );
+    for (let index = 0; index < 50; index += 1) insert.run(`page-${index}`, `provider-${index}`);
+
+    const first = await call("a", "/api/gmail/messages?offset=0", undefined, "GET");
+    const second = await call("a", "/api/gmail/messages?offset=50", undefined, "GET");
+    const firstPage = await first.json() as { messages: unknown[]; totalCount: number; offset: number; inboxCount: number };
+    const secondPage = await second.json() as { messages: unknown[]; totalCount: number; offset: number };
+
+    expect(firstPage).toMatchObject({ totalCount: 51, offset: 0, inboxCount: 51 });
+    expect(firstPage.messages).toHaveLength(50);
+    expect(secondPage).toMatchObject({ totalCount: 51, offset: 50 });
+    expect(secondPage.messages).toHaveLength(1);
+
+    const invalid = await call("a", "/api/gmail/messages?offset=-1", undefined, "GET");
+    expect(invalid.status).toBe(400);
+  });
+
+  it("shows approved email developments with their application and recorded stage events", async () => {
+    db.sqlite.exec(`
+      INSERT INTO applications (id, company, role, status, created_at, updated_at, user_id)
+        VALUES ('app-a', 'Acme', 'Frontend', 'interview', '2027', '2027', 'a');
+      INSERT INTO application_events (id, application_id, event_type, old_status, new_status, created_at, user_id)
+        VALUES ('event-a', 'app-a', 'status_changed', 'applied', 'interview', '2027-01-02T10:00:00.000Z', 'a');
+      UPDATE email_messages
+        SET provider_thread_id = 'thread-a', message_type = 'interview', confidence = 96,
+            suggested_status = 'interview', application_id = 'app-a', review_status = 'approved'
+        WHERE id = 'e-a';
+    `);
+
+    const response = await call("a", "/api/gmail/activities", undefined, "GET");
+    const result = await response.json() as {
+      messages: Array<{ id: string; company: string; role: string; application_status: string; review_status: string }>;
+      events: Array<{ id: string; application_id: string; new_status: string }>;
+    };
+
+    expect(result.messages).toContainEqual(expect.objectContaining({
+      id: "e-a",
+      company: "Acme",
+      role: "Frontend",
+      application_status: "interview",
+      review_status: "approved",
+    }));
+    expect(result.events).toContainEqual(expect.objectContaining({
+      id: "event-a",
+      application_id: "app-a",
+      new_status: "interview",
+    }));
+    expect(result.messages.some((item) => item.id === "e-b")).toBe(false);
   });
 });
 
@@ -265,6 +337,28 @@ describe("Gmail classification", () => {
     expect(db.sqlite.prepare("SELECT status FROM applications WHERE id = 'app-a'").get()).toEqual({ status: "interview" });
     expect(db.sqlite.prepare("SELECT application_id, review_status FROM email_messages WHERE id = 'e-a'").get())
       .toEqual({ application_id: "app-a", review_status: "approved" });
+  });
+
+  it("links a later email to an existing application through its Gmail thread", async () => {
+    db.sqlite.exec(`
+      INSERT INTO applications (id, company, role, status, created_at, updated_at, user_id)
+        VALUES ('app-a', 'Acme', 'Frontend Developer', 'applied', '2027', '2027', 'a');
+      UPDATE email_messages SET provider_thread_id = 'thread-a', application_id = 'app-a',
+        review_status = 'approved', classified_at = '2027' WHERE id = 'e-a';
+      INSERT INTO email_messages (
+        id, mail_account_id, user_id, provider_message_id, provider_thread_id, sender, subject, snippet,
+        folder, created_at, review_status
+      ) VALUES (
+        'e-stage', 'm-a', 'a', 'provider-stage', 'thread-a', 'jobs@linkedin.com',
+        'Application update: interview invitation', 'Please review this application update.',
+        'inbox', '2027', 'pending'
+      );
+    `);
+
+    const response = await call("a", "/api/gmail/classify");
+    expect(await response.json()).toMatchObject({ classified: 1, autoCreated: 0, autoLinked: 0 });
+    expect(db.sqlite.prepare("SELECT message_type, application_id, review_status FROM email_messages WHERE id = 'e-stage'").get())
+      .toEqual({ message_type: "interview", application_id: "app-a", review_status: "pending" });
   });
 
   it("auto-records a confirmed application when the position is unknown", async () => {
@@ -350,8 +444,18 @@ describe("account and Gmail security", () => {
   });
 
   it("deletes only the signed-in user's data", async () => {
-    await call("a", "/api/gmail/review/e-a/approve", { company: "Acme", role: "FE" });
-    await call("b", "/api/gmail/review/e-b/approve", { company: "Acme", role: "FE" });
+    db.sqlite.exec(`
+      INSERT INTO applications (id, company, role, status, created_at, updated_at, user_id)
+        VALUES ('app-a', 'Acme', 'FE', 'applied', '2027', '2027', 'a');
+      INSERT INTO applications (id, company, role, status, created_at, updated_at, user_id)
+        VALUES ('app-b', 'Acme', 'FE', 'applied', '2027', '2027', 'b');
+      INSERT INTO application_events (id, application_id, event_type, new_status, created_at, user_id)
+        VALUES ('event-a', 'app-a', 'status_changed', 'applied', '2027', 'a');
+      INSERT INTO application_events (id, application_id, event_type, new_status, created_at, user_id)
+        VALUES ('event-b', 'app-b', 'status_changed', 'applied', '2027', 'b');
+    `);
+    await call("a", "/api/gmail/review/e-a/approve", { applicationId: "app-a" });
+    await call("b", "/api/gmail/review/e-b/approve", { applicationId: "app-b" });
     expect((await call("a", "/api/account", undefined, "DELETE")).status).toBe(200);
 
     for (const table of ["users", "applications", "application_events", "email_messages", "mail_accounts", "sessions"]) {

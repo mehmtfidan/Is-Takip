@@ -1,8 +1,8 @@
-# İşKanka
+# Fyndelis
 
-E-posta merkezli iş başvurusu takip uygulaması.
+E-posta merkezli iş başvurusu takip uygulaması. **Find Your Next.**
 
-Mevcut özellikler: davetli Google girişi, salt okunur Gmail bağlantısı, elle tarama, kural tabanlı sınıflandırma, öneri onaylama/yok sayma, manuel başvuru yönetimi ve hesap silme. Periyodik senkronizasyon ve hatırlatmalar henüz yok.
+Mevcut özellikler: davetli Google girişi, salt okunur Gmail bağlantısı, elle tarama, kural tabanlı sınıflandırma, belirsiz iletileri mevcut başvuruyla ilişkilendirme/yok sayma, manuel başvuru yönetimi ve hesap silme. Periyodik senkronizasyon ve hatırlatmalar henüz yok.
 
 ## Gereksinimler
 

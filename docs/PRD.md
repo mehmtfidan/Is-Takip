@@ -1,8 +1,8 @@
-# İşKanka Ürün ve Geliştirme Gereksinimleri
+# Fyndelis Ürün ve Geliştirme Gereksinimleri
 
 ## Ürün Özeti
 
-İşKanka, kullanıcının Gmail hesabındaki iş başvurusu yazışmalarını şirket ve pozisyon bazında ilişkilendirip başvuru sürecini tek panelden takip etmesini sağlayan kişisel bir asistandır. Amaç ilan bulmak veya kullanıcı adına başvuru yapmak değil; başvuru yanıtlarını, önemli gelişmeleri ve gerekli aksiyonları kaçırmamaktır.
+Fyndelis, kullanıcının Gmail hesabındaki iş başvurusu yazışmalarını şirket ve pozisyon bazında ilişkilendirip başvuru sürecini tek panelden takip etmesini sağlayan kişisel bir asistandır. Amaç ilan bulmak veya kullanıcı adına başvuru yapmak değil; başvuru yanıtlarını, önemli gelişmeleri ve gerekli aksiyonları kaçırmamaktır.
 
 Ürün ilk olarak kişisel kullanım ve davetli arkadaşlarla sınırlı test için hazırlanır. Veri modeli en baştan çok kullanıcılı olmalı; kullanıcılar birbirlerinin e-postalarını, başvurularını veya istatistiklerini görememelidir.
 
@@ -26,7 +26,7 @@ Başarı; başvuru mesajlarını doğru ayıklamak, aynı şirket/pozisyona ait 
 - Dashboard ve temel istatistikler
 - Durum geçmişi, e-posta kanıtları, notlar ve hatırlatmalar
 - Gmail bağlantısı, ilk tarama, periyodik senkronizasyon ve elle senkronizasyon
-- Mesaj sınıflandırma, başvuruyla eşleştirme ve kullanıcı onay kuyruğu
+- Mesaj sınıflandırma, belirsiz iletiler için eşleştirme kontrolü ve başvuru geçmişi
 - Davetli kullanıcılar için hesap ayrımı ve kendi verisini silme
 
 ### MVP Dışında
@@ -42,7 +42,7 @@ Başarı; başvuru mesajlarını doğru ayıklamak, aynı şirket/pozisyona ait 
 - **Genel Bakış:** Toplam başvuru, yanıt bekleyenler, mülakatlar, sonuçlar, son hareketler ve dikkat gerektiren işler.
 - **Başvurularım:** Şirket, pozisyon, başvuru tarihi, kaynak, durum, CV sürümü ve son hareket; arama ve filtreleme.
 - **Başvuru Detayı:** Özet, ilişkili e-postalar, durum geçmişi, notlar, son tarih ve aksiyon.
-- **E-posta Gelenleri:** Algılanan mesajı onaylama, yanlış eşleşme işaretleme, yok sayma veya başvuruya bağlama.
+- **E-postalar:** Sinyal taşıyan eşitlenmiş iletileri görme; belirsiz iletiyi mevcut başvuruya bağlama veya yok sayma.
 - **Takvim / Hatırlatmalar:** Mülakat, telefon görüşmesi, belge teslimi ve takip tarihleri.
 - **Bağlantılar:** Gmail hesabı, bağlantı durumu, son senkronizasyon, yenileme ve kaldırma.
 - **Ayarlar:** Senkronizasyon ve bildirim tercihleri, gizlilik, hesap ve veri silme.
@@ -140,7 +140,7 @@ Tüm kullanıcı verilerinde sahiplik sunucu tarafında doğrulanır; API, istem
 | G3 – Giriş ve izolasyon | 2 | Davetsiz giriş reddedilir; kullanıcı A, B'nin kayıtlarına erişemez. |
 | G4 – Gmail bağlantısı | 3 | Yalnızca `gmail.readonly`; token şifreli; bağlantı kesilebilir. |
 | G5 – Tarama | 4 | Tarih aralığı seçilir; aynı mesaj tekrar işlenmez. |
-| G6 – Sınıflandırma ve onay | 5 | Kanıt ve güven puanı görünür; kesin gönderim teyitleri güvenle otomatik kaydedilir, belirsiz kayıtlar onaya düşer. |
+| G6 – Sınıflandırma ve eşleştirme | 5 | Kanıt ve güven puanı görünür; kesin gönderim teyitleri otomatik kaydedilir, belirsiz iletiler mevcut başvuruya bağlanır veya yok sayılır; teyitsiz ileti yeni başvuru oluşturmaz. |
 | G7 – Otomatik takip | 6 | Elle ve yaklaşık 3 saatte bir çalışır; son başarı ve hata görünür. |
 | G8 – Silme ve kapalı test | 7 | Hesap silme tüm kullanıcı kayıtlarını ve tokenları kaldırır; test listesi geçer. |
 | G9 – İyileştirme | 8 | Yanlış pozitif ve negatifler ölçülür ve raporlanır. |
@@ -152,7 +152,7 @@ Faz sırası:
 2. Google girişi, davetli listesi, güvenli oturum ve kullanıcı izolasyonu.
 3. Girişten ayrı Gmail OAuth bağlantısı, state doğrulaması, şifreli token saklama, iptal ve yeniden bağlanma.
 4. Tarih aralığı, Gmail sorguları, partili tarama ve yinelenen mesaj kontrolü.
-5. Kural tabanlı sınıflandırma/eşleştirme, güven puanı ve E-posta Gelenleri onay akışı; AI servisi ekleme.
+5. Kural tabanlı sınıflandırma/eşleştirme, güven puanı ve belirsiz iletileri ilişkilendirme akışı; AI servisi ekleme.
 6. Cron, imleç, `history_id` geri dönüşü, aktivite akışı ve hata kayıtları.
 7. Davetli kapalı test, hesap/veri silme ve yayın öncesi güvenlik kontrolü.
 8. Geri bildirimle yanlış sınıflandırma ölçümü, bildirim tercihleri, performans ve küçük UX iyileştirmeleri.

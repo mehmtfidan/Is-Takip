@@ -113,6 +113,8 @@ a:focus-visible, button:focus-visible, input:focus-visible, textarea:focus-visib
 .application-info small { color: #8b968d; font-size: 10px; }
 .card-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 .application-note { grid-column: 1 / -1; margin: 0; padding-top: 8px; border-top: 1px solid #eeeee7; color: #6f7a72; font-size: 11px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.application-heading-actions { display: flex; align-items: center; gap: 10px; }
+.application-heading-actions .button { white-space: nowrap; }
 .application-form { display: grid; gap: 12px; align-content: start; scroll-margin-top: 20px; }
 .application-form h2 { margin-top: -6px; }
 .application-form label { display: grid; min-width: 0; gap: 5px; color: #526357; font-size: 11px; font-weight: 700; }
@@ -151,7 +153,6 @@ a:focus-visible, button:focus-visible, input:focus-visible, textarea:focus-visib
 .review-evidence { color: #3e6047; }
 .email-snippet { overflow-wrap: anywhere; }
 .review-actions { display: grid; grid-template-columns: minmax(150px, 1fr) auto; gap: 8px; align-items: center; margin-top: 4px; }
-.review-new-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
 .review-status-option { display: inline-flex; grid-column: 1 / -1; align-items: center; gap: 7px; color: #5d6e62; font-size: 10px; }
 .review-status-option input { accent-color: #42634a; }
 .review-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -265,4 +266,136 @@ a:focus-visible, button:focus-visible, input:focus-visible, textarea:focus-visib
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+}
+
+:root {
+  color-scheme: dark;
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: #fafafa;
+  background: #09090b;
+  font-size: 14px;
+}
+
+html, body { min-width: 280px; }
+html, body, .app-shell { background: #09090b; color: #fafafa; }
+.sidebar { background: #09090b; border-right: 1px solid #27272a; }
+.brand { gap: 10px; color: #fafafa; font-size: 18px; letter-spacing: -0.04em; }
+.brand-mark { width: 36px; height: 36px; border: 1px solid #27272a; border-radius: 11px; background: #18181b; color: #fafafa; }
+.brand-mark svg { width: 28px; height: 28px; }
+.nav-caption { color: #71717a; }
+.nav-item { color: #a1a1aa; }
+.nav-item:hover, .nav-item.active { background: #18181b; color: #fafafa; }
+.nav-item.active { box-shadow: inset 2px 0 #e8793b; }
+.nav-mark, .nav-item.active .nav-mark { color: #e8793b; }
+.nav-count { background: #e8793b; color: #17110e; }
+.sidebar-bottom { border-color: #27272a; }
+.account-email { color: #d4d4d8; }
+.logout-button { color: #a1a1aa; }
+.logout-button:hover { color: #fafafa; }
+.main-content { color: #fafafa; }
+.topbar h1, .panel h2, .stat-card strong { color: #fafafa; font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; font-weight: 600; letter-spacing: -0.03em; }
+.topbar-eyebrow, .panel-kicker { color: #e8793b; }
+.connection-chip { border-color: #27272a; background: #18181b; color: #a1a1aa; }
+.connection-chip span { background: #a1a1aa; }
+.connection-chip.connected { border-color: #56301f; background: #2a1710; color: #f4b18b; }
+.connection-chip.connected span { background: #e8793b; }
+.notice { border-color: #63331f; background: #2a1710; color: #f4b18b; }
+.stat-card, .panel, .application-card, .review-card, .login-card { border-color: #27272a; background: #18181b; color: #fafafa; }
+.stat-card > span, .stat-card small, .empty-state, .result-count, .settings-description,
+.gmail-toolbar > div:first-child > p:last-child, .content-footer { color: #a1a1aa; }
+.recent-list li, .mail-row { border-color: #27272a; }
+.company-avatar { background: #27272a; color: #fafafa; }
+.recent-info span, .application-info p, .application-info small, .application-note,
+.review-meta, .review-evidence, .email-snippet, .mail-content span, .mail-content p,
+.mail-row time, .review-title time, .activity-heading time { color: #a1a1aa; }
+.focus-panel { border-color: #3a2a20; background: #18181b; }
+.focus-panel > p:not(.panel-kicker) { color: #a1a1aa; }
+.text-button { color: #f08a50; }
+.text-button:hover { color: #ffb184; }
+.status-badge, .folder-badge { background: #27272a; color: #e4e4e7; }
+.status-in_review, .status-action_required, .status-pending, .folder-badge.sent { background: #2a1710; color: #f4b18b; }
+.status-interview { background: #27272a; color: #fafafa; box-shadow: inset 2px 0 #e8793b; }
+.status-offer { background: #27272a; color: #fafafa; box-shadow: inset 2px 0 #a1a1aa; }
+.status-rejected { background: #27272a; color: #f4b18b; }
+.status-withdrawn { background: #27272a; color: #a1a1aa; }
+.status-applied { background: #27272a; color: #d4d4d8; }
+.filters input, .filters select, .application-form input, .application-form textarea, .application-form select,
+.review-actions input:not([type="checkbox"]), .review-actions select, .gmail-actions select {
+  border-color: #3f3f46;
+  background: #09090b;
+  color: #fafafa;
+}
+.filters input::placeholder, .application-form input::placeholder, .review-actions input::placeholder { color: #71717a; }
+.button-primary { background: #e8793b; color: #17110e; }
+.button-primary:hover { background: #f08a50; }
+.button-quiet { border-color: #3f3f46; background: #18181b; color: #e4e4e7; }
+.button-quiet:hover { border-color: #71717a; background: #27272a; color: #fafafa; }
+.button-danger { border-color: #63331f; background: #2a1710; color: #f4b18b; }
+.button-danger:hover { background: #3a2016; }
+.application-note, .mail-content p { border-color: #27272a; }
+.review-confidence { background: #27272a; color: #f4b18b; }
+.review-status-option, .gmail-actions label { color: #a1a1aa; }
+.review-status-option input { accent-color: #e8793b; }
+.form-error { color: #f4b18b; }
+.connected-account { color: #fafafa; }
+.sync-error { margin: 0 0 14px; padding: 10px 12px; border: 1px solid #63331f; border-radius: 8px; background: #2a1710; color: #f4b18b; font-size: 12px; line-height: 1.5; }
+.danger-zone { border-color: #63331f; }
+.danger-zone .panel-kicker { color: #f4b18b; }
+.content-footer { border-color: #27272a; }
+.content-footer button { color: #a1a1aa; }
+.content-footer button:hover { color: #f08a50; }
+.login-screen, .loading-screen { background: radial-gradient(ellipse at 82% 18%, rgb(232 121 59 / 12%), transparent 30rem), #09090b; }
+.login-card { box-shadow: 0 24px 70px rgb(0 0 0 / 35%); }
+.login-card > p:not(.project-kicker):not(.notice), .login-card small { color: #a1a1aa; }
+.login-card h1 { color: #fafafa; font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; font-weight: 650; letter-spacing: -0.04em; }
+.project-kicker { color: #e8793b; font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 10px; letter-spacing: 0.12em; }
+.loading-screen { color: #a1a1aa; }
+.data-scope-note, .review-help { margin: 0 0 14px; color: #a1a1aa; font-size: 12px; line-height: 1.55; }
+.review-help { grid-column: 1 / -1; margin: 0; }
+.mail-pagination { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 14px; border-top: 1px solid #27272a; color: #a1a1aa; font-size: 11px; }
+.mail-pagination > div { display: flex; gap: 8px; }
+.sidebar nav { scrollbar-width: thin; scrollbar-color: #71717a #09090b; }
+.sidebar nav::-webkit-scrollbar { display: block; height: 3px; }
+.sidebar nav::-webkit-scrollbar-thumb { background: #71717a; border-radius: 2px; }
+.sidebar nav::-webkit-scrollbar-track { background: #09090b; }
+.activity-list { display: grid; margin: 0; padding: 0; list-style: none; }
+.activity-item { display: grid; grid-template-columns: 14px minmax(0, 1fr); gap: 12px; padding: 16px 0; border-top: 1px solid #27272a; }
+.activity-item:first-child { border-top: 0; }
+.activity-marker { position: relative; display: block; width: 10px; height: 10px; margin-top: 4px; border: 2px solid #e8793b; border-radius: 50%; }
+.activity-marker.stage { background: #e8793b; }
+.activity-marker.email { border-color: #71717a; }
+.activity-body { display: grid; min-width: 0; gap: 8px; }
+.activity-heading { display: flex; min-width: 0; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.activity-title { display: grid; min-width: 0; gap: 3px; }
+.activity-title strong { overflow: hidden; color: #fafafa; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+.activity-title span, .activity-description, .activity-subject, .activity-snippet,
+.activity-suggestion, .activity-evidence { margin: 0; color: #a1a1aa; font-size: 12px; line-height: 1.5; }
+.activity-description { color: #f4b18b; font-weight: 600; }
+.activity-subject { color: #e4e4e7; }
+.activity-snippet { overflow-wrap: anywhere; }
+.activity-suggestion { color: #f08a50; }
+.activity-evidence { font-size: 11px; }
+.activity-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.activity-meta .text-button { display: inline-flex; min-height: 40px; align-items: center; padding: 5px 0; font-size: 11px; text-decoration: none; }
+.activity-meta .text-button:hover { text-decoration: underline; }
+
+@media (max-width: 800px) {
+  .sidebar { border-right: 0; border-bottom: 1px solid #27272a; }
+  .sidebar-bottom { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 0; padding: 8px 0 10px; border-top: 1px solid #27272a; }
+  .account-email { max-width: 65%; }
+  .logout-button { min-height: 36px; padding: 0 8px; }
+  .nav-item { min-height: 44px; }
+  .application-form { grid-row: auto; }
+}
+
+@media (max-width: 600px) {
+  .activity-heading { flex-direction: column; gap: 4px; }
+  .activity-heading time { font-size: 10px; }
+  .activity-meta .text-button { min-height: 44px; }
+  .mail-pagination { align-items: flex-start; flex-direction: column; }
+  .mail-pagination > div { width: 100%; }
+  .mail-pagination .button { flex: 1; min-height: 44px; }
+  .application-card .button, .form-actions .button { min-height: 44px; }
+  .gmail-actions .button { min-height: 44px; }
+  .application-heading-actions { align-items: flex-end; flex-direction: column; gap: 4px; }
 }
