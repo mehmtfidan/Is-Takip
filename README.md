@@ -1,6 +1,8 @@
 # İşKanka
 
-E-posta merkezli iş başvurusu takip uygulaması. Faz 0 yalnızca çalışan proje iskeletini ve geliştirme araçlarını içerir; iş takibi veya Gmail entegrasyonu henüz eklenmemiştir.
+E-posta merkezli iş başvurusu takip uygulaması.
+
+Mevcut özellikler: davetli Google girişi, salt okunur Gmail bağlantısı, elle tarama, kural tabanlı sınıflandırma, öneri onaylama/yok sayma, manuel başvuru yönetimi ve hesap silme. Periyodik senkronizasyon ve hatırlatmalar henüz yok.
 
 ## Gereksinimler
 
@@ -13,13 +15,15 @@ E-posta merkezli iş başvurusu takip uygulaması. Faz 0 yalnızca çalışan pr
 npm install
 ```
 
-Ortam örneğini inceleyin. Gizli bilgi eklemeniz gereken bir ayar yoktur:
+Web ortam örneğini kopyalayın:
 
 ```powershell
 Copy-Item .env.example .env.local
 ```
 
-## Gelistirme
+API için `apps/api/.dev.vars` dosyasını oluşturun; bu dosyayı repoya eklemeyin. Geliştirme sırasında gereken ayarlar: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`, `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`, `GMAIL_REDIRECT_URI`, `SESSION_SECRET`, `DEV_ALLOWED_EMAILS` ve `APP_URL`. `SESSION_SECRET` için uzun ve rastgele bir değer kullanın. Üretimde bu değerleri Cloudflare Worker secrets olarak tanımlayın; OAuth callback URL'leri ve `APP_URL` HTTPS olmalıdır.
+
+## Geliştirme
 
 Web uygulaması ve API ayrı terminallerde çalışır:
 
@@ -28,7 +32,7 @@ npm run dev:frontend
 npm run dev:api
 ```
 
-Worker yerel D1 bağlantısını Wrangler ile açar. `/health` endpoint'i veritabanında salt okunur `SELECT 1` sorgusuyla bağlantıyı denetler.
+Vite, `/api` isteklerini `127.0.0.1:8787` adresindeki Wrangler Worker'a yönlendirir. Worker yerel D1 bağlantısını Wrangler ile açar. `/health` endpoint'i veritabanında salt okunur `SELECT 1` sorgusuyla bağlantıyı denetler.
 
 ## Kontroller
 
@@ -39,4 +43,4 @@ npm run test:worker
 npm run build
 ```
 
-Uzak ortama deploy etmeden önce `apps/api/wrangler.toml` içindeki D1 veritabanı kimliğini gerçek Cloudflare D1 kaydıyla değiştirin. OAuth bilgileri veya kullanıcı verileri bu iskelete dahil değildir.
+Uzak ortama deploy etmeden önce `apps/api/wrangler.toml` içindeki D1 veritabanı kimliğini gerçek Cloudflare D1 kaydıyla değiştirin ve sırları Worker secrets olarak ekleyin. OAuth bilgileri ve kullanıcı verileri repoya dahil edilmemelidir. Güvenli oturum çerezleri HTTPS üzerinden sunulur.

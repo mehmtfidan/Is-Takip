@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { classifyEmail, inferCompany, inferCompanyFromSubject, inferRole, normalize } from "./classifier";
 
 type Bindings = {
   DB: D1Database;
@@ -22,21 +23,125 @@ type Variables = {
 type ApplicationInput = {
   company: string;
   role: string;
-  source?: string;
-  applied_at?: string;
-  status?: string;
-  cv_version?: string;
-  notes?: string;
+  source?: string | null;
+  applied_at?: string | null;
+  status?: ApplicationStatus;
+  cv_version?: string | null;
+  notes?: string | null;
 };
 
-const applicationStatuses = ["applied", "in_review", "action_required", "interview", "offer", "rejected", "withdrawn"];
+type SyncCursor = {
+  folder: "inbox" | "sent";
+  pageToken?: string;
+  days: number;
+  rangeStart: string;
+  rangeEnd: string;
+};
+
+const applicationStatuses = ["applied", "in_review", "action_required", "interview", "offer", "rejected", "withdrawn"] as const;
+type ApplicationStatus = (typeof applicationStatuses)[number];
+const missingCompany = "Şirket bilgisi bekleniyor";
+const missingRole = "Pozisyon bilgisi bekleniyor";
 const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function googleErrorReason(responseBody: string): string | undefined {
+  try {
+    const payload: unknown = JSON.parse(responseBody);
+    if (!isRecord(payload) || !isRecord(payload.error) || !Array.isArray(payload.error.errors)) {
+      return undefined;
+    }
+    for (const detail of payload.error.errors) {
+      if (isRecord(detail) && typeof detail.reason === "string" && /^[A-Za-z0-9._-]{1,80}$/.test(detail.reason)) {
+        return detail.reason;
+      }
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+type GmailPayloadPart = {
+  mimeType?: string;
+  body?: { data?: string };
+  parts?: GmailPayloadPart[];
+};
+
+function decodeGmailBody(data: string | undefined): string | null {
+  if (!data || !/^[A-Za-z0-9_-]*={0,2}$/u.test(data)) return null;
+  const base64 = data.replace(/-/gu, "+").replace(/_/gu, "/");
+  if (base64.length % 4 === 1) return null;
+  const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
+  const binary = atob(padded);
+  return new TextDecoder().decode(Uint8Array.from(binary, (character) => character.charCodeAt(0)));
+}
+
+function stripQuotedHistory(text: string): string {
+  const quoteMarkers = [
+    /\n\s*On .{1,180}\bwrote:\s*\n/iu,
+    /\n\s*-{2,}\s*(?:Original Message|Forwarded message)\s*-{2,}/iu,
+    /\n\s*(?:From|Gönderen|Kimden):\s[^\n]*\n\s*(?:Sent|Date|Gönderildi|Tarih):/iu,
+  ];
+  const quoteStart = quoteMarkers
+    .map((marker) => marker.exec(text)?.index)
+    .filter((index): index is number => index !== undefined)
+    .reduce((earliest, index) => Math.min(earliest, index), text.length);
+  return text.slice(0, quoteStart).trim();
+}
+
+function extractEmailText(payload: GmailPayloadPart | undefined): string {
+  if (!payload) return "";
+  const parts: GmailPayloadPart[] = [];
+  const visit = (part: GmailPayloadPart) => {
+    parts.push(part);
+    for (const child of part.parts ?? []) visit(child);
+  };
+  visit(payload);
+  for (const part of parts) {
+    if (part.mimeType?.toLowerCase() !== "text/plain") continue;
+    const text = decodeGmailBody(part.body?.data);
+    if (text) return stripQuotedHistory(text);
+  }
+  for (const part of parts) {
+    if (part.mimeType?.toLowerCase() !== "text/html") continue;
+    const html = decodeGmailBody(part.body?.data);
+    if (html) {
+      return stripQuotedHistory(html
+        .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/giu, " ")
+        .replace(/<[^>]*>/gu, " ")
+        .replace(/&nbsp;|&#160;/giu, " ")
+        .replace(/&amp;/giu, "&")
+        .replace(/&lt;/giu, "<")
+        .replace(/&gt;/giu, ">")
+        .replace(/&quot;/giu, "\"")
+        .replace(/&#39;|&apos;/giu, "'"));
+    }
+  }
+  return "";
+}
+
 function isApplicationInput(value: unknown): value is ApplicationInput {
-  if (!value || typeof value !== "object") return false;
-  const input = value as ApplicationInput;
+  if (!isRecord(value)) return false;
+  const input = value;
+  const optionalTextFields = ["source", "cv_version", "notes"] as const;
+  const hasValidOptionalText = optionalTextFields.every((field) =>
+    input[field] === undefined || input[field] === null || typeof input[field] === "string"
+  );
+  const hasValidStatus = input.status === undefined ||
+    (typeof input.status === "string" && applicationStatuses.some((status) => status === input.status));
+  const hasValidAppliedAt = input.applied_at === undefined || input.applied_at === null ||
+    (typeof input.applied_at === "string" && !Number.isNaN(Date.parse(input.applied_at)));
+
   return typeof input.company === "string" && typeof input.role === "string" &&
-    (!input.status || applicationStatuses.includes(input.status));
+    hasValidOptionalText && hasValidStatus && hasValidAppliedAt;
+}
+
+function cookieSecurityAttribute(requestUrl: string): string {
+  return new URL(requestUrl).protocol === "https:" ? "; Secure" : "";
 }
 
 function parseCookies(header: string | undefined): Record<string, string> {
@@ -50,86 +155,8 @@ function parseCookies(header: string | undefined): Record<string, string> {
   return cookies;
 }
 
-type EmailClassification = {
-  messageType: "application_received" | "viewed" | "document_request" | "interview" | "offer" | "rejected" | "in_review" | "general";
-  confidence: number;
-  suggestedStatus: "applied" | "in_review" | "action_required" | "interview" | "offer" | "rejected" | null;
-  evidence: string;
-};
-
-function classifyEmail(subject: string, snippet: string, sender: string, folder: string, recipients = ""): EmailClassification {
-  const text = `${subject}\n${snippet}\n${sender}\n${recipients}`.toLocaleLowerCase("tr");
-  const has = (patterns: string[]) => patterns.some((pattern) => text.includes(pattern));
-  const noise = has([
-    "daha önce yaptığın", "daha önce yaptığın başvuruları", "sana uygun olan", "uygun olan yeni ilan",
-    "yayınlanan ilanları incelemeye", "yayinlanan ilanlari incelemeye", "şimdi başvur", "hemen başvur",
-    "ilan önerisi", "ilan derledik", "teklifin için son şans", "son şans",
-    "indirim", "kampanya", "ücretsiz deneme", "premium", "newsletter", "bülten", "seminer", "webinar",
-    "fiyat", "satın alma", "promosyon",
-  ]);
-  if (noise) return { messageType: "general", confidence: 35, suggestedStatus: null, evidence: "İlan önerisi, kampanya veya reklam mesajı" };
-
-  const normalizedSubject = subject.toLocaleLowerCase("tr");
-  const sentGenericJobAd = folder === "sent"
-    && (normalizedSubject.includes("iş ilanı") || normalizedSubject.includes("job listing") || normalizedSubject.includes("job ad"))
-    && !normalizedSubject.includes("başvur") && !normalizedSubject.includes("application");
-  if (sentGenericJobAd) return { messageType: "general", confidence: 35, suggestedStatus: null, evidence: "Gönderilen genel ilan/ilan notu" };
-
-  const promo = has(["indirim", "kampanya", "ücretsiz deneme", "premium", "newsletter", "bülten", "seminer", "webinar", "fiyat", "satın alma"]);
-  const jobContext = has(["işe alım", "ise alim", "iş başvur", "is basvur", "başvuru", "basvuru", "pozisyon", "position", "candidate", "process", "sürec", "surec", "next round"]);
-
-  if (!promo && jobContext && (has(["mülakata davet", "mulakata davet", "interview invitation", "invite you to interview"]) || (has(["mülakat", "mulakat", "interview"]) && has(["davet", "bir sonraki aşama", "bir sonraki asama", "next round"])))) {
-    return { messageType: "interview", confidence: 96, suggestedStatus: "interview", evidence: "Mülakat/görüşme sinyali" };
-  }
-  if (!promo && jobContext && has(["iş teklifi", "is teklifi", "offer"]) && has(["pozisyon", "başvuru", "basvuru", "işe alım", "ise alim", "candidate"])) {
-    return { messageType: "offer", confidence: 96, suggestedStatus: "offer", evidence: "Teklif sinyali" };
-  }
-  if (jobContext && has(["not moving forward", "başvurunuz değerlendirilmedi", "başvurunuzla ilerlemiyoruz", "olumsuz sonuç", "olumsuz sonuc"])) {
-    return { messageType: "rejected", confidence: 95, suggestedStatus: "rejected", evidence: "Olumsuz sonuç sinyali" };
-  }
-  if (jobContext && has(["belge", "document", "bilgi talep", "bilgilerinizi", "gerekli evrak"])) {
-    return { messageType: "document_request", confidence: 90, suggestedStatus: "action_required", evidence: "Belge/bilgi talebi sinyali" };
-  }
-  if (jobContext && has(["görüntülendi", "goruntulendi", "viewed", "incelendi", "resume viewed", "profile viewed"])) {
-    return { messageType: "viewed", confidence: 88, suggestedStatus: "in_review", evidence: "Başvuru/CV görüntülenme sinyali" };
-  }
-  if (jobContext && has(["değerlendirme", "degerlendirme", "in review", "başvurunuz alındı", "basvurunuz alindi", "application received"])) {
-    return { messageType: "in_review", confidence: 84, suggestedStatus: "in_review", evidence: "Değerlendirme veya başvuru alındı sinyali" };
-  }
-  if (folder === "sent" && /başvur|application/i.test(`${subject}\n${snippet}`)) {
-    return { messageType: "application_received", confidence: 82, suggestedStatus: "applied", evidence: "Gönderilen başvuru yazışması sinyali" };
-  }
-  const applicationConfirmation = /başvurunuz.+(?:gönderildi|alındı|ulaştı)|application received|başvurunuz.+submitted/iu.test(`${subject}\n${snippet}`);
-  if (applicationConfirmation && !promo) {
-    return { messageType: "application_received", confidence: 78, suggestedStatus: "applied", evidence: "Başvuru sinyali" };
-  }
-  return { messageType: "general", confidence: 35, suggestedStatus: null, evidence: "Belirgin başvuru sinyali bulunamadı" };
-}
-
-function inferCompany(sender: string): string | null {
-  const angle = sender.match(/<([^>]+)>/)?.[1] ?? sender;
-  const domain = angle.split("@")[1]?.toLowerCase();
-  if (!domain) return null;
-  const platformDomains = ["linkedin.com", "kariyer.net", "indeed.com", "yenibiris.com", "eleman.net", "gmail.com"];
-  if (platformDomains.some((platform) => domain.endsWith(platform))) return null;
-  return domain.split(".")[0] || null;
-}
-
-function inferCompanyFromSubject(subject: string): string | null {
-  const viewed = subject.match(/başvurunuz\s+(.+?)\s+(?:şirketine|tarafından)/iu);
-  if (viewed?.[1]) return viewed[1].trim();
-  const sent = subject.match(/^(.+?)\s+İş\s+Başvurusu/iu);
-  if (sent?.[1]) return sent[1].trim();
-  return null;
-}
-
-function inferRole(subject: string): string | null {
-  const role = subject.match(/^(.+?)\s+Pozisyonu\s+Başvurusu/iu);
-  if (role?.[1]) return role[1].trim();
-  return null;
-}
-
 async function deriveEncryptionKey(secret: string): Promise<CryptoKey> {
+  if (!secret) throw new Error("SESSION_SECRET is not configured");
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(secret));
   return crypto.subtle.importKey("raw", digest, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
 }
@@ -165,8 +192,23 @@ async function decryptSecret(encrypted: string, sessionSecret: string): Promise<
   return new TextDecoder().decode(decrypted);
 }
 
+async function revokeGoogleToken(encrypted: string, sessionSecret: string): Promise<boolean> {
+  try {
+    const token = await decryptSecret(encrypted, sessionSecret);
+    const response = await fetch("https://oauth2.googleapis.com/revoke", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ token }),
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
 app.get("/api/auth/google", (context) => {
   const state = crypto.randomUUID();
+  const secure = cookieSecurityAttribute(context.req.url);
   const params = new URLSearchParams({
     client_id: context.env.GOOGLE_CLIENT_ID,
     redirect_uri: context.env.GOOGLE_REDIRECT_URI,
@@ -174,7 +216,7 @@ app.get("/api/auth/google", (context) => {
     scope: "openid email profile",
     state,
   });
-  context.header("Set-Cookie", `iskanka_oauth_state=${encodeURIComponent(state)}; HttpOnly; Path=/api/auth/google/callback; SameSite=Lax; Max-Age=600`);
+  context.header("Set-Cookie", `iskanka_oauth_state=${encodeURIComponent(state)}; HttpOnly; Path=/api/auth/google/callback; SameSite=Lax; Max-Age=600${secure}`);
   return context.redirect(`https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`);
 });
 
@@ -229,8 +271,9 @@ app.get("/api/auth/google/callback", async (context) => {
     "INSERT INTO sessions (id, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)",
   ).bind(sessionId, profile.sub, expires, now).run();
 
-  context.header("Set-Cookie", "iskanka_oauth_state=; HttpOnly; Path=/api/auth/google/callback; Max-Age=0");
-  context.header("Set-Cookie", `iskanka_session=${encodeURIComponent(sessionId)}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${7 * 24 * 60 * 60}`, { append: true });
+  const secure = cookieSecurityAttribute(context.req.url);
+  context.header("Set-Cookie", `iskanka_oauth_state=; HttpOnly; Path=/api/auth/google/callback; SameSite=Lax; Max-Age=0${secure}`);
+  context.header("Set-Cookie", `iskanka_session=${encodeURIComponent(sessionId)}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${7 * 24 * 60 * 60}${secure}`, { append: true });
   return context.redirect(context.env.APP_URL ?? "http://127.0.0.1:5173/");
 });
 
@@ -239,7 +282,8 @@ app.post("/api/auth/logout", async (context) => {
   if (cookies.iskanka_session) {
     await context.env.DB.prepare("DELETE FROM sessions WHERE id = ?").bind(cookies.iskanka_session).run();
   }
-  context.header("Set-Cookie", "iskanka_session=; HttpOnly; Path=/; Max-Age=0");
+  const secure = cookieSecurityAttribute(context.req.url);
+  context.header("Set-Cookie", `iskanka_session=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0${secure}`);
   return context.json({ ok: true });
 });
 
@@ -260,8 +304,10 @@ app.get("/api/gmail/connect", async (context) => {
     "SELECT user_id FROM sessions WHERE id = ? AND expires_at > ?",
   ).bind(cookies.iskanka_session, new Date().toISOString()).first<{ user_id: string }>();
   if (!session) return context.json({ error: "Unauthorized" }, 401);
+  if (!context.env.SESSION_SECRET) return context.json({ error: "SESSION_SECRET is not configured" }, 500);
 
   const state = crypto.randomUUID();
+  const secure = cookieSecurityAttribute(context.req.url);
   const params = new URLSearchParams({
     client_id: context.env.GMAIL_CLIENT_ID,
     redirect_uri: context.env.GMAIL_REDIRECT_URI,
@@ -271,7 +317,7 @@ app.get("/api/gmail/connect", async (context) => {
     prompt: "consent",
     state,
   });
-  context.header("Set-Cookie", `iskanka_gmail_state=${encodeURIComponent(state)}; HttpOnly; Path=/api/gmail/callback; SameSite=Lax; Max-Age=600`);
+  context.header("Set-Cookie", `iskanka_gmail_state=${encodeURIComponent(state)}; HttpOnly; Path=/api/gmail/callback; SameSite=Lax; Max-Age=600${secure}`);
   return context.redirect(`https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`);
 });
 
@@ -282,6 +328,7 @@ app.get("/api/gmail/callback", async (context) => {
     "SELECT sessions.user_id, users.email FROM sessions JOIN users ON users.id = sessions.user_id WHERE sessions.id = ? AND sessions.expires_at > ?",
   ).bind(cookies.iskanka_session, new Date().toISOString()).first<{ user_id: string; email: string }>();
   if (!session) return context.json({ error: "Unauthorized" }, 401);
+  if (!context.env.SESSION_SECRET) return context.json({ error: "SESSION_SECRET is not configured" }, 500);
 
   const url = new URL(context.req.url);
   const code = url.searchParams.get("code");
@@ -336,7 +383,8 @@ app.get("/api/gmail/callback", async (context) => {
     "INSERT INTO sync_state (id, user_id, mail_account_id, last_history_id, last_sync_at, last_success_at, status, error, updated_at) VALUES (?, ?, ?, NULL, NULL, NULL, 'idle', NULL, ?) ON CONFLICT(user_id) DO UPDATE SET mail_account_id = excluded.mail_account_id, status = 'idle', error = NULL, updated_at = excluded.updated_at",
   ).bind(existing?.id ? crypto.randomUUID() : crypto.randomUUID(), session.user_id, accountId, now).run();
 
-  context.header("Set-Cookie", "iskanka_gmail_state=; HttpOnly; Path=/api/gmail/callback; Max-Age=0");
+  const secure = cookieSecurityAttribute(context.req.url);
+  context.header("Set-Cookie", `iskanka_gmail_state=; HttpOnly; Path=/api/gmail/callback; SameSite=Lax; Max-Age=0${secure}`);
   return context.redirect(context.env.APP_URL ?? "http://127.0.0.1:5173/");
 });
 
@@ -392,32 +440,262 @@ app.post("/api/gmail/classify", async (context) => {
   ).bind(session.user_id).first<{ id: string }>();
   if (!account) return context.json({ error: "Gmail is not connected" }, 409);
 
-  const body = await context.req.json<{ force?: boolean }>().catch(() => ({ force: true })) as { force?: boolean };
-  const where = body.force ? "" : " AND message_type IS NULL";
   const messages = await context.env.DB.prepare(
-    `SELECT id, sender, recipients, subject, snippet, folder FROM email_messages WHERE mail_account_id = ?${where} ORDER BY internal_date DESC LIMIT 200`,
-  ).bind(account.id).all<{ id: string; sender: string | null; recipients: string | null; subject: string | null; snippet: string | null; folder: string }>();
+    "SELECT id, provider_thread_id, sender, recipients, subject, snippet, folder, internal_date, company, role, body_application_confirmation FROM email_messages WHERE mail_account_id = ? AND review_status = 'pending' AND classified_at IS NULL ORDER BY internal_date DESC LIMIT 200",
+  ).bind(account.id).all<{
+    id: string;
+    provider_thread_id: string | null;
+    sender: string | null;
+    recipients: string | null;
+    subject: string | null;
+    snippet: string | null;
+    folder: string;
+    internal_date: string | null;
+    company: string | null;
+    role: string | null;
+    body_application_confirmation: number;
+  }>();
+  const applications = (await context.env.DB.prepare(
+    "SELECT id, company, role FROM applications WHERE user_id = ?",
+  ).bind(session.user_id).all<{ id: string; company: string; role: string }>()).results ?? [];
   let classified = 0;
+  let autoCreated = 0;
+  let autoLinked = 0;
   for (const message of messages.results ?? []) {
+    const classifiedAt = new Date().toISOString();
     const sender = message.sender ?? "";
     const subject = message.subject ?? "";
     const snippet = message.snippet ?? "";
-    const result = classifyEmail(subject, snippet, sender, message.folder, message.recipients ?? "");
-    const company = inferCompany(sender) ?? inferCompanyFromSubject(subject);
-    const role = inferRole(message.subject ?? "");
-    let applicationId: string | null = null;
-    if (company) {
-      const application = await context.env.DB.prepare(
-        "SELECT id FROM applications WHERE user_id = ? AND lower(company) = lower(?) LIMIT 1",
-      ).bind(session.user_id, company).first<{ id: string }>();
-      applicationId = application?.id ?? null;
+    const result = message.body_application_confirmation
+      ? {
+        messageType: "application_received" as const,
+        confidence: 96,
+        suggestedStatus: "applied" as const,
+        evidence: "Başvurunun gönderildiğini/alındığını doğrulayan ileti",
+      }
+      : classifyEmail(subject, snippet, sender, message.folder, message.recipients ?? "");
+    const inferredCompany = message.company
+      ?? inferCompany(message.folder === "sent" ? message.recipients ?? "" : sender)
+      ?? inferCompanyFromSubject(subject, snippet);
+    const inferredRole = message.role ?? inferRole(subject, snippet);
+    const company = inferredCompany ?? missingCompany;
+    const role = inferredRole ?? missingRole;
+    const matches = inferredCompany && inferredRole
+      ? applications.filter((item) =>
+        normalize(item.company) === normalize(inferredCompany) && normalize(item.role) === normalize(inferredRole)
+      )
+      : [];
+    let linkedApplication = matches.length === 1 ? matches[0] : null;
+    let ambiguousMatch = matches.length > 1;
+    if (!linkedApplication && message.provider_thread_id) {
+      const threadApplications = (await context.env.DB.prepare(
+        `SELECT DISTINCT applications.id, applications.company, applications.role
+         FROM email_messages
+         JOIN applications ON applications.id = email_messages.application_id
+           AND applications.user_id = email_messages.user_id
+         WHERE email_messages.user_id = ? AND email_messages.provider_thread_id = ?`,
+      ).bind(session.user_id, message.provider_thread_id).all<{ id: string; company: string; role: string }>()).results ?? [];
+      if (threadApplications.length === 1) {
+        linkedApplication = threadApplications[0];
+        ambiguousMatch = false;
+      } else if (threadApplications.length > 1) {
+        ambiguousMatch = true;
+      }
     }
-    await context.env.DB.prepare(
-      "UPDATE email_messages SET message_type = ?, confidence = ?, suggested_status = ?, evidence = ?, company = ?, role = ?, application_id = ?, review_status = 'pending' WHERE id = ?",
-    ).bind(result.messageType, result.confidence, result.suggestedStatus, result.evidence, company, role, applicationId, message.id).run();
+    const automaticConfirmation = result.messageType === "application_received"
+      && result.confidence >= 95
+      && !ambiguousMatch;
+    if (automaticConfirmation && linkedApplication) {
+      const linkedCompany = inferredCompany ?? linkedApplication.company;
+      const linkedRole = inferredRole ?? linkedApplication.role;
+      await context.env.DB.prepare(
+        "UPDATE email_messages SET message_type = ?, confidence = ?, suggested_status = ?, evidence = ?, company = ?, role = ?, application_id = ?, review_status = 'approved', classified_at = ? WHERE id = ? AND review_status = 'pending'",
+      ).bind(result.messageType, result.confidence, result.suggestedStatus, result.evidence, linkedCompany, linkedRole, linkedApplication.id, classifiedAt, message.id).run();
+      const saved = await context.env.DB.prepare(
+        "SELECT review_status FROM email_messages WHERE id = ? AND user_id = ?",
+      ).bind(message.id, session.user_id).first<{ review_status: string }>();
+      if (saved?.review_status === "approved") autoLinked += 1;
+    } else if (automaticConfirmation) {
+      const newApplicationId = crypto.randomUUID();
+      const now = new Date().toISOString();
+      const appliedAt = message.internal_date?.slice(0, 10) ?? null;
+      await context.env.DB.batch([
+        context.env.DB.prepare(
+          `INSERT INTO applications (id, company, role, source, applied_at, status, created_at, updated_at, user_id)
+           SELECT ?, ?, ?, 'Gmail', ?, 'applied', ?, ?, ?
+           WHERE EXISTS (SELECT 1 FROM email_messages WHERE id = ? AND user_id = ? AND review_status = 'pending')
+           AND (? = 0 OR NOT EXISTS (
+             SELECT 1 FROM applications WHERE user_id = ?
+               AND lower(trim(company)) = lower(trim(?))
+               AND lower(trim(role)) = lower(trim(?))
+           ))`,
+        ).bind(
+          newApplicationId, company, role, appliedAt, now, now, session.user_id, message.id, session.user_id,
+          inferredCompany && inferredRole ? 1 : 0, session.user_id, company, role,
+        ),
+        context.env.DB.prepare(
+          `INSERT INTO application_events (id, application_id, event_type, old_status, new_status, created_at, user_id)
+           SELECT ?, ?, 'status_changed', NULL, 'applied', ?, ?
+           WHERE EXISTS (SELECT 1 FROM applications WHERE id = ? AND user_id = ?)`,
+        ).bind(crypto.randomUUID(), newApplicationId, now, session.user_id, newApplicationId, session.user_id),
+        context.env.DB.prepare(
+          `UPDATE email_messages SET message_type = ?, confidence = ?, suggested_status = ?, evidence = ?, company = ?, role = ?, application_id = ?, review_status = 'approved', classified_at = ?
+           WHERE id = ? AND user_id = ? AND review_status = 'pending'
+             AND EXISTS (SELECT 1 FROM applications WHERE id = ? AND user_id = ?)`,
+        ).bind(result.messageType, result.confidence, result.suggestedStatus, result.evidence, company, role, newApplicationId, classifiedAt, message.id, session.user_id, newApplicationId, session.user_id),
+      ]);
+      const created = await context.env.DB.prepare(
+        "SELECT id FROM applications WHERE id = ? AND user_id = ?",
+      ).bind(newApplicationId, session.user_id).first<{ id: string }>();
+      const saved = await context.env.DB.prepare(
+        "SELECT review_status FROM email_messages WHERE id = ? AND user_id = ?",
+      ).bind(message.id, session.user_id).first<{ review_status: string }>();
+      if (created && saved?.review_status === "approved") {
+        applications.push({ id: newApplicationId, company, role });
+        autoCreated += 1;
+      } else {
+        let racedMatch: { id: string; company: string; role: string } | null = null;
+        if (inferredCompany && inferredRole) {
+          const currentApplications = (await context.env.DB.prepare(
+            "SELECT id, company, role FROM applications WHERE user_id = ?",
+          ).bind(session.user_id).all<{ id: string; company: string; role: string }>()).results ?? [];
+          const exactMatches = currentApplications.filter((item) =>
+            normalize(item.company) === normalize(inferredCompany) && normalize(item.role) === normalize(inferredRole)
+          );
+          if (exactMatches.length === 1) racedMatch = exactMatches[0];
+        }
+        if (!racedMatch && message.provider_thread_id) {
+          const threadApplications = (await context.env.DB.prepare(
+            `SELECT DISTINCT applications.id, applications.company, applications.role
+             FROM email_messages
+             JOIN applications ON applications.id = email_messages.application_id
+               AND applications.user_id = email_messages.user_id
+             WHERE email_messages.user_id = ? AND email_messages.provider_thread_id = ?`,
+          ).bind(session.user_id, message.provider_thread_id).all<{ id: string; company: string; role: string }>()).results ?? [];
+          if (threadApplications.length === 1) racedMatch = threadApplications[0];
+        }
+        if (racedMatch) {
+          await context.env.DB.prepare(
+            "UPDATE email_messages SET message_type = ?, confidence = ?, suggested_status = ?, evidence = ?, company = ?, role = ?, application_id = ?, review_status = 'approved', classified_at = ? WHERE id = ? AND user_id = ? AND review_status = 'pending'",
+          ).bind(result.messageType, result.confidence, result.suggestedStatus, result.evidence, inferredCompany ?? racedMatch.company, inferredRole ?? racedMatch.role, racedMatch.id, classifiedAt, message.id, session.user_id).run();
+          autoLinked += 1;
+        } else {
+          await context.env.DB.prepare(
+            "UPDATE email_messages SET message_type = ?, confidence = ?, suggested_status = ?, evidence = ?, company = ?, role = ?, application_id = NULL, classified_at = ? WHERE id = ? AND review_status = 'pending'",
+          ).bind(result.messageType, result.confidence, result.suggestedStatus, result.evidence, company, role, classifiedAt, message.id).run();
+        }
+      }
+    } else {
+      await context.env.DB.prepare(
+        "UPDATE email_messages SET message_type = ?, confidence = ?, suggested_status = ?, evidence = ?, company = ?, role = ?, application_id = ?, classified_at = ? WHERE id = ? AND review_status = 'pending'",
+      ).bind(result.messageType, result.confidence, result.suggestedStatus, result.evidence, inferredCompany, inferredRole, matches.length === 1 ? matches[0].id : null, classifiedAt, message.id).run();
+    }
     classified += 1;
   }
-  return context.json({ classified });
+  return context.json({ classified, autoCreated, autoLinked });
+});
+
+app.post("/api/gmail/review/:id/:action", async (context) => {
+  const cookies = parseCookies(context.req.header("Cookie"));
+  if (!cookies.iskanka_session) return context.json({ error: "Unauthorized" }, 401);
+  const session = await context.env.DB.prepare(
+    "SELECT user_id FROM sessions WHERE id = ? AND expires_at > ?",
+  ).bind(cookies.iskanka_session, new Date().toISOString()).first<{ user_id: string }>();
+  if (!session) return context.json({ error: "Unauthorized" }, 401);
+
+  const id = context.req.param("id");
+  const action = context.req.param("action");
+  if (action !== "approve" && action !== "dismiss") return context.notFound();
+  const message = await context.env.DB.prepare(
+    "SELECT review_status, suggested_status, message_type, internal_date, application_id FROM email_messages WHERE id = ? AND user_id = ?",
+  ).bind(id, session.user_id).first<{
+    review_status: string;
+    suggested_status: string | null;
+    message_type: string | null;
+    internal_date: string | null;
+    application_id: string | null;
+  }>();
+  if (!message) return context.json({ error: "message not found" }, 404);
+
+  const targetStatus = action === "approve" ? "approved" : "dismissed";
+  if (message.review_status !== "pending") {
+    if (message.review_status !== targetStatus) return context.json({ error: "message already reviewed" }, 409);
+    return context.json({ ok: true, applicationId: message.application_id });
+  }
+  if (action === "dismiss") {
+    await context.env.DB.prepare(
+      "UPDATE email_messages SET review_status = 'dismissed' WHERE id = ? AND user_id = ? AND review_status = 'pending'",
+    ).bind(id, session.user_id).run();
+    return context.json({ ok: true });
+  }
+
+  let body: Record<string, unknown>;
+  try {
+    const requestBody: unknown = await context.req.json();
+    if (!isRecord(requestBody)) return context.json({ error: "invalid request body" }, 400);
+    body = requestBody;
+  } catch {
+    return context.json({ error: "invalid JSON body" }, 400);
+  }
+  const status = typeof body.status === "string" && body.status ? body.status : null;
+  if (status && !applicationStatuses.some((allowed) => allowed === status)) {
+    return context.json({ error: "invalid status" }, 400);
+  }
+
+  const now = new Date().toISOString();
+  const pendingMessage = "EXISTS (SELECT 1 FROM email_messages WHERE id = ? AND user_id = ? AND review_status = 'pending')";
+  const addEvent = (applicationId: string, oldStatus: string | null, newStatus: string) =>
+    context.env.DB.prepare(
+      `INSERT INTO application_events (id, application_id, event_type, old_status, new_status, created_at, user_id) SELECT ?, ?, 'status_changed', ?, ?, ?, ? WHERE ${pendingMessage}`,
+    ).bind(crypto.randomUUID(), applicationId, oldStatus, newStatus, now, session.user_id, id, session.user_id);
+  const markApproved = (applicationId: string) => context.env.DB.prepare(
+    "UPDATE email_messages SET review_status = 'approved', application_id = ? WHERE id = ? AND user_id = ? AND review_status = 'pending'",
+  ).bind(applicationId, id, session.user_id);
+
+  let applicationId: string;
+  if (body.applicationId !== undefined) {
+    if (typeof body.applicationId !== "string" || !body.applicationId) {
+      return context.json({ error: "invalid applicationId" }, 400);
+    }
+    applicationId = body.applicationId;
+    const existing = await context.env.DB.prepare(
+      "SELECT status FROM applications WHERE id = ? AND user_id = ?",
+    ).bind(applicationId, session.user_id).first<{ status: string }>();
+    if (!existing) return context.json({ error: "application not found" }, 404);
+
+    const statements = status && status !== existing.status
+      ? [
+        addEvent(applicationId, existing.status, status),
+        context.env.DB.prepare(
+          `UPDATE applications SET status = ?, updated_at = ? WHERE id = ? AND user_id = ? AND ${pendingMessage}`,
+        ).bind(status, now, applicationId, session.user_id, id, session.user_id),
+      ]
+      : [];
+    await context.env.DB.batch([...statements, markApproved(applicationId)]);
+  } else {
+    const company = typeof body.company === "string" ? body.company.trim() : "";
+    const role = typeof body.role === "string" ? body.role.trim() : "";
+    if (!company || !role) return context.json({ error: "company and role are required" }, 400);
+
+    applicationId = crypto.randomUUID();
+    const suggestedStatus = message.suggested_status;
+    const newStatus = status
+      ?? (suggestedStatus && applicationStatuses.some((allowed) => allowed === suggestedStatus) ? suggestedStatus : "applied");
+    const appliedAt = message.message_type === "application_received" ? message.internal_date?.slice(0, 10) ?? null : null;
+    await context.env.DB.batch([
+      context.env.DB.prepare(
+        `INSERT INTO applications (id, company, role, source, applied_at, status, created_at, updated_at, user_id) SELECT ?, ?, ?, 'Gmail', ?, ?, ?, ?, ? WHERE ${pendingMessage}`,
+      ).bind(applicationId, company, role, appliedAt, newStatus, now, now, session.user_id, id, session.user_id),
+      addEvent(applicationId, null, newStatus),
+      markApproved(applicationId),
+    ]);
+  }
+
+  const saved = await context.env.DB.prepare(
+    "SELECT application_id FROM email_messages WHERE id = ? AND user_id = ?",
+  ).bind(id, session.user_id).first<{ application_id: string | null }>();
+  if (!saved?.application_id) return context.json({ error: "message already reviewed" }, 409);
+  return context.json({ ok: true, applicationId: saved.application_id });
 });
 
 app.get("/api/gmail/review", async (context) => {
@@ -432,7 +710,7 @@ app.get("/api/gmail/review", async (context) => {
   ).bind(session.user_id).first<{ id: string }>();
   if (!account) return context.json({ messages: [] });
   const messages = await context.env.DB.prepare(
-    "SELECT id, sender, subject, snippet, folder, internal_date, message_type, confidence, suggested_status, evidence, company, role FROM email_messages WHERE mail_account_id = ? AND message_type IN ('application_received','in_review') AND confidence >= 78 AND review_status = 'pending' ORDER BY confidence DESC, internal_date DESC LIMIT 100",
+    "SELECT id, sender, subject, snippet, folder, internal_date, message_type, confidence, suggested_status, evidence, company, role, application_id FROM email_messages WHERE mail_account_id = ? AND message_type IN ('application_received','in_review') AND confidence >= 78 AND review_status = 'pending' ORDER BY confidence DESC, internal_date DESC LIMIT 100",
   ).bind(account.id).all();
   return context.json({ messages: messages.results ?? [] });
 });
@@ -461,9 +739,40 @@ app.post("/api/gmail/disconnect", async (context) => {
     "SELECT user_id FROM sessions WHERE id = ? AND expires_at > ?",
   ).bind(cookies.iskanka_session, new Date().toISOString()).first<{ user_id: string }>();
   if (!session) return context.json({ error: "Unauthorized" }, 401);
+  const account = await context.env.DB.prepare(
+    "SELECT encrypted_refresh_token FROM mail_accounts WHERE user_id = ?",
+  ).bind(session.user_id).first<{ encrypted_refresh_token: string }>();
+  const revoked = account
+    ? await revokeGoogleToken(account.encrypted_refresh_token, context.env.SESSION_SECRET)
+    : true;
   await context.env.DB.prepare("DELETE FROM sync_state WHERE user_id = ?").bind(session.user_id).run();
   await context.env.DB.prepare("DELETE FROM mail_accounts WHERE user_id = ?").bind(session.user_id).run();
-  return context.json({ ok: true });
+  return context.json({ ok: true, revoked });
+});
+
+app.delete("/api/account", async (context) => {
+  const cookies = parseCookies(context.req.header("Cookie"));
+  if (!cookies.iskanka_session) return context.json({ error: "Unauthorized" }, 401);
+  const session = await context.env.DB.prepare(
+    "SELECT sessions.user_id, users.email FROM sessions JOIN users ON users.id = sessions.user_id WHERE sessions.id = ? AND sessions.expires_at > ?",
+  ).bind(cookies.iskanka_session, new Date().toISOString()).first<{ user_id: string; email: string }>();
+  if (!session) return context.json({ error: "Unauthorized" }, 401);
+
+  const account = await context.env.DB.prepare(
+    "SELECT encrypted_refresh_token FROM mail_accounts WHERE user_id = ?",
+  ).bind(session.user_id).first<{ encrypted_refresh_token: string }>();
+  const revoked = account
+    ? await revokeGoogleToken(account.encrypted_refresh_token, context.env.SESSION_SECRET)
+    : true;
+  const userTables = ["application_events", "reminders", "applications", "email_messages", "sync_runs", "sync_state", "mail_accounts", "sessions"];
+  await context.env.DB.batch([
+    ...userTables.map((table) => context.env.DB.prepare(`DELETE FROM ${table} WHERE user_id = ?`).bind(session.user_id)),
+    context.env.DB.prepare("DELETE FROM invites WHERE email = ?").bind(session.email),
+    context.env.DB.prepare("DELETE FROM users WHERE id = ?").bind(session.user_id),
+  ]);
+  const secure = cookieSecurityAttribute(context.req.url);
+  context.header("Set-Cookie", `iskanka_session=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0${secure}`);
+  return context.json({ ok: true, revoked });
 });
 
 app.post("/api/gmail/sync", async (context) => {
@@ -480,16 +789,53 @@ app.post("/api/gmail/sync", async (context) => {
   if (!account || account.status !== "connected") return context.json({ error: "Gmail is not connected" }, 409);
 
   const body = await context.req.json<{ days?: number }>().catch(() => ({ days: 30 })) as { days?: number };
-  const days = Math.min(365, Math.max(1, body.days ?? 30));
+  const requestedDays = Number.isFinite(body.days) ? Math.trunc(body.days ?? 30) : 30;
+  const days = Math.min(365, Math.max(1, requestedDays));
+  const syncState = await context.env.DB.prepare(
+    "SELECT scan_cursor FROM sync_state WHERE user_id = ?",
+  ).bind(session.user_id).first<{ scan_cursor: string | null }>();
   const rangeEnd = new Date();
   const rangeStart = new Date(rangeEnd);
   rangeStart.setUTCDate(rangeStart.getUTCDate() - days);
-  const gmailDate = rangeStart.toISOString().slice(0, 10).replaceAll("-", "/");
+  let cursor: SyncCursor = {
+    folder: "inbox",
+    days,
+    rangeStart: rangeStart.toISOString(),
+    rangeEnd: rangeEnd.toISOString(),
+  };
+  if (syncState?.scan_cursor) {
+    try {
+      const saved = JSON.parse(syncState.scan_cursor) as Partial<SyncCursor>;
+      if (
+        (saved.folder === "inbox" || saved.folder === "sent")
+        && saved.days === days
+        && typeof saved.rangeStart === "string"
+        && typeof saved.rangeEnd === "string"
+        && !Number.isNaN(Date.parse(saved.rangeStart))
+        && !Number.isNaN(Date.parse(saved.rangeEnd))
+        && (saved.pageToken === undefined || typeof saved.pageToken === "string")
+      ) {
+        cursor = saved as SyncCursor;
+      }
+    } catch {
+      cursor = {
+        folder: "inbox",
+        days,
+        rangeStart: rangeStart.toISOString(),
+        rangeEnd: rangeEnd.toISOString(),
+      };
+    }
+  }
+  const fixedRangeStart = new Date(cursor.rangeStart);
+  const fixedRangeEnd = new Date(cursor.rangeEnd);
+  const gmailDate = fixedRangeStart.toISOString().slice(0, 10).replaceAll("-", "/");
+  fixedRangeEnd.setUTCDate(fixedRangeEnd.getUTCDate() + 1);
+  const gmailEndDate = fixedRangeEnd.toISOString().slice(0, 10).replaceAll("-", "/");
   const runId = crypto.randomUUID();
   const now = new Date().toISOString();
   await context.env.DB.prepare(
     "INSERT INTO sync_runs (id, user_id, mail_account_id, range_start, range_end, found_count, stored_count, duplicate_count, status, started_at) VALUES (?, ?, ?, ?, ?, 0, 0, 0, 'running', ?)",
-  ).bind(runId, session.user_id, account.id, rangeStart.toISOString(), rangeEnd.toISOString(), now).run();
+  ).bind(runId, session.user_id, account.id, cursor.rangeStart, cursor.rangeEnd, now).run();
 
   let refreshToken: string;
   try {
@@ -521,16 +867,12 @@ app.post("/api/gmail/sync", async (context) => {
     return context.json({ error: "Gmail access token refresh failed" }, 502);
   }
 
-  const syncState = await context.env.DB.prepare(
-    "SELECT scan_cursor FROM sync_state WHERE user_id = ?",
-  ).bind(session.user_id).first<{ scan_cursor: string | null }>();
-  let cursor: { folder: "inbox" | "sent"; pageToken?: string } = { folder: "inbox" };
-  if (syncState?.scan_cursor) {
-    try { cursor = JSON.parse(syncState.scan_cursor) as typeof cursor; } catch { cursor = { folder: "inbox" }; }
-  }
-
   const inboxSignals = [
-    "application", "başvuru", "basvuru", "application received", "başvurunuz alındı",
+    "application", "başvuru", "basvuru", "başvurunuz", "başvuru işleminiz", "başvuru kaydınız",
+    "başvuru formu", "iş başvurusu", "personel alımı", "memur alımı", "kadro", "unvan", "ünvan",
+    "gönderildi", "iletildi",
+    "application received", "application submitted", "submitted", "has been received", "thank you for applying",
+    "başvurunuz alındı",
     "application viewed", "başvurunuz görüntülendi", "application status", "başvuru durumu",
     "CV incelendi", "özgeçmiş incelendi", "resume viewed", "profile viewed",
     "interview", "mülakat", "assessment", "teklif", "offer", "rejected", "ret",
@@ -542,7 +884,7 @@ app.post("/api/gmail/sync", async (context) => {
   ];
   const signals = (cursor.folder === "sent" ? sentSignals : inboxSignals)
     .map((signal) => `"${signal}"`).join(" OR ");
-  const q = `after:${gmailDate} in:${cursor.folder} -in:spam -in:trash -category:promotions (${signals})`;
+  const q = `after:${gmailDate} before:${gmailEndDate} in:${cursor.folder} -in:spam -in:trash -category:promotions (${signals})`;
   const listParams = new URLSearchParams({ maxResults: "20", q });
   if (cursor.pageToken) listParams.set("pageToken", cursor.pageToken);
   const listResponse = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/messages?${listParams.toString()}`, {
@@ -555,7 +897,7 @@ app.post("/api/gmail/sync", async (context) => {
     return context.json({
       error: "Gmail message search failed",
       upstream_status: listResponse.status,
-      upstream_error: upstream.slice(0, 300),
+      upstream_reason: googleErrorReason(upstream),
     }, 502);
   }
   const list = await listResponse.json() as { messages?: Array<{ id: string }>; nextPageToken?: string };
@@ -565,17 +907,28 @@ app.post("/api/gmail/sync", async (context) => {
   let duplicates = 0;
   for (const message of messages) {
     const detailResponse = await fetch(
-      `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(message.id)}?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Date`,
+      `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(message.id)}?format=full`,
       { headers: { Authorization: `Bearer ${token.access_token}` } },
     );
-    if (!detailResponse.ok) continue;
+    if (detailResponse.status === 404) continue;
+    if (!detailResponse.ok) {
+      const error = `Gmail message details failed (${detailResponse.status})`;
+      const failedAt = new Date().toISOString();
+      await context.env.DB.prepare(
+        "UPDATE sync_runs SET status = 'failed', error = ?, completed_at = ? WHERE id = ?",
+      ).bind(error, failedAt, runId).run();
+      await context.env.DB.prepare(
+        "UPDATE sync_state SET status = 'failed', error = ?, updated_at = ? WHERE user_id = ?",
+      ).bind(error, failedAt, session.user_id).run();
+      return context.json({ error: "Gmail message details failed", upstream_status: detailResponse.status }, 502);
+    }
     const detail = await detailResponse.json() as {
       id?: string;
       threadId?: string;
       snippet?: string;
       internalDate?: string;
       labelIds?: string[];
-      payload?: { headers?: Array<{ name?: string; value?: string }> };
+      payload?: GmailPayloadPart & { headers?: Array<{ name?: string; value?: string }> };
     };
     const headers = new Map((detail.payload?.headers ?? []).map((header) => [header.name?.toLowerCase() ?? "", header.value ?? ""]));
     const existing = await context.env.DB.prepare(
@@ -585,22 +938,36 @@ app.post("/api/gmail/sync", async (context) => {
       duplicates += 1;
       continue;
     }
+    const subject = headers.get("subject") ?? "";
+    const sender = headers.get("from") ?? "";
+    const recipients = headers.get("to") ?? "";
+    const bodyText = extractEmailText(detail.payload);
+    const bodyClassification = bodyText
+      ? classifyEmail(subject, bodyText, sender, cursor.folder, recipients)
+      : null;
+    const bodyApplicationConfirmation = bodyClassification?.messageType === "application_received"
+      && bodyClassification.confidence >= 95
+      ? 1
+      : 0;
+    const company = inferCompany(cursor.folder === "sent" ? recipients : sender)
+      ?? inferCompanyFromSubject(subject, bodyText || detail.snippet || "");
+    const role = inferRole(subject, bodyText || detail.snippet || "");
     await context.env.DB.prepare(
-      "INSERT INTO email_messages (id, mail_account_id, user_id, provider_message_id, provider_thread_id, sender, recipients, subject, internal_date, snippet, folder, labels, review_status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)",
+      "INSERT INTO email_messages (id, mail_account_id, user_id, provider_message_id, provider_thread_id, sender, recipients, subject, internal_date, snippet, folder, labels, review_status, created_at, company, role, body_application_confirmation) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)",
     ).bind(
       crypto.randomUUID(), account.id, session.user_id, detail.id ?? message.id, detail.threadId ?? null,
-      headers.get("from") ?? null, headers.get("to") ?? null, headers.get("subject") ?? null,
+      sender || null, recipients || null, subject || null,
       detail.internalDate ? new Date(Number(detail.internalDate)).toISOString() : null,
-      detail.snippet ?? null, cursor.folder, JSON.stringify(detail.labelIds ?? []), now,
+      detail.snippet ?? null, cursor.folder, JSON.stringify(detail.labelIds ?? []), now, company, role, bodyApplicationConfirmation,
     ).run();
     stored += 1;
   }
 
-  let nextCursor: { folder: "inbox" | "sent"; pageToken?: string } | null;
+  let nextCursor: SyncCursor | null;
   if (list.nextPageToken) {
-    nextCursor = { folder: cursor.folder, pageToken: list.nextPageToken };
+    nextCursor = { ...cursor, pageToken: list.nextPageToken };
   } else if (cursor.folder === "inbox") {
-    nextCursor = { folder: "sent" };
+    nextCursor = { ...cursor, folder: "sent", pageToken: undefined };
   } else {
     nextCursor = null;
   }
@@ -619,6 +986,8 @@ app.post("/api/gmail/sync", async (context) => {
     duplicates,
     nextFolder: nextCursor?.folder ?? null,
     complete: nextCursor === null,
+    rangeStart: cursor.rangeStart,
+    rangeEnd: cursor.rangeEnd,
   });
 });
 

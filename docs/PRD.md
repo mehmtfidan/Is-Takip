@@ -14,7 +14,7 @@ Başarı; başvuru mesajlarını doğru ayıklamak, aynı şirket/pozisyona ait 
 2. Kullanıcı Gmail hesabını yalnızca gerekli okuma izniyle bağlar.
 3. İlk tarama, tüm gelen kutusunu kopyalamak yerine tarih aralığı ve arama sinyalleriyle aday mesajları bulur.
 4. Sistem mesaj türünü, şirketi, pozisyonu, tarihi ve olası aksiyonu çıkarır; mevcut başvuru ile eşleşme önerir.
-5. Kullanıcı öneriyi onaylar, düzeltir, mevcut başvuruya bağlar veya yok sayar.
+5. Gönderildiği açıkça doğrulanan başvurular, pozisyon bilgisi eksik olsa bile yinelenen kayıt kontrolüyle otomatik oluşturulur veya mevcut kayda bağlanır; eksik alanlar sonradan düzenlenebilir. İlan ve başvuru davetleri tek başına başvuru oluşturmaz.
 6. Sonraki taramalarda yinelenen mesajlar işlenmez; değişiklikler kanıt ve aktivite geçmişiyle gösterilir.
 
 ## Kapsam
@@ -69,6 +69,7 @@ Kurallar:
 - Kullanıcının elle yaptığı durum düzeltmesini senkronizasyon ezemez. Çelişen yeni bilgi onaya düşer.
 - Daha eski tarihli e-posta mevcut durumu geriye çekemez.
 - “Sonraki aşama” tek başına teklif sayılmaz; teklif gibi kritik sonuçlar onaylanır.
+- Yalnızca başvurunun gönderildiğini/alındığını açıkça doğrulayan ileti otomatik başvuru oluşturabilir. Şirket veya pozisyon çıkarılamazsa düzenlenebilir “bilgi bekleniyor” alanı kullanılır; var olan eşleşmenin durumu otomatik değiştirilmez. Birden fazla mevcut kayıtla eşleşen ileti incelemede kalır.
 - Aynı şirketteki farklı pozisyonlar birleştirilmez. Bir e-posta birden fazla başvuruyla eşleşiyorsa sistem seçim ister.
 - Yalnızca “iş” sözcüğünü içerdiği için mesaj başvuru sayılmaz; bülten, pazarlama, ilan önerisi ve ağ bildirimleri elenir.
 
@@ -122,6 +123,7 @@ Tüm kullanıcı verilerinde sahiplik sunucu tarafında doğrulanır; API, istem
 - Gmail izni yalnızca `gmail.readonly` olmalıdır.
 - OAuth tokenları istemci depolamasına konmaz; backend'de şifreli tutulur.
 - Tam e-posta gövdesini kalıcı saklama. Başvuru takibi için gerekli minimum alan, kısa özet ve Gmail mesaj bağlantısını tercih et.
+- Pozisyon ve gönderim teyidi çıkarımı için gerekli gövde içeriği yalnızca işlem sırasında kullanılabilir; yalnızca çıkarılan şirket/pozisyon ve sınıflandırma sinyali saklanır.
 - E-posta gövdesini, tokenları veya kişisel içeriği loglama.
 - Bağlantıyı kesme, token iptali, yeniden bağlanma ve kullanıcının kendi verisini silme akışları olmalıdır.
 - Her test kullanıcısı kendi Google hesabını bağlar; ortak posta kutusu kullanılmaz.
@@ -138,7 +140,7 @@ Tüm kullanıcı verilerinde sahiplik sunucu tarafında doğrulanır; API, istem
 | G3 – Giriş ve izolasyon | 2 | Davetsiz giriş reddedilir; kullanıcı A, B'nin kayıtlarına erişemez. |
 | G4 – Gmail bağlantısı | 3 | Yalnızca `gmail.readonly`; token şifreli; bağlantı kesilebilir. |
 | G5 – Tarama | 4 | Tarih aralığı seçilir; aynı mesaj tekrar işlenmez. |
-| G6 – Sınıflandırma ve onay | 5 | Kanıt ve güven puanı görünür; belirsiz kayıtlar onaya düşer. |
+| G6 – Sınıflandırma ve onay | 5 | Kanıt ve güven puanı görünür; kesin gönderim teyitleri güvenle otomatik kaydedilir, belirsiz kayıtlar onaya düşer. |
 | G7 – Otomatik takip | 6 | Elle ve yaklaşık 3 saatte bir çalışır; son başarı ve hata görünür. |
 | G8 – Silme ve kapalı test | 7 | Hesap silme tüm kullanıcı kayıtlarını ve tokenları kaldırır; test listesi geçer. |
 | G9 – İyileştirme | 8 | Yanlış pozitif ve negatifler ölçülür ve raporlanır. |
