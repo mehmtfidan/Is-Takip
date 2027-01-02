@@ -22,7 +22,7 @@ function createAuthenticatedFetch(gmailConnected = false) {
       return Response.json({ authenticated: true, user: { email: "test@example.com" } });
     }
     if (url === "/api/applications" && !init?.method) {
-      return Response.json({ applications: [application] });
+      return Response.json({ applications: [application], responseCount: 1 });
     }
     if (url === "/api/gmail/status") {
       return Response.json({
@@ -63,6 +63,8 @@ describe("App", () => {
 
     expect(await screen.findByRole("heading", { name: "Genel Bakış" })).toBeInTheDocument();
     expect(screen.getByText("Toplam başvuru")).toBeInTheDocument();
+    expect(screen.getByText("Geri dönüş alınan")).toBeInTheDocument();
+    expect(screen.getByText("100% yanıt oranı")).toBeInTheDocument();
     expect(screen.getByText("Acme")).toBeInTheDocument();
   });
 
@@ -87,24 +89,44 @@ describe("App", () => {
     vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input) === "/api/gmail/activities") {
         return Promise.resolve(Response.json({
-          messages: [{
-            id: "email-1",
-            provider_message_id: "provider-1",
-            provider_thread_id: "thread-1",
-            sender: "Acme <jobs@acme.com>",
-            subject: "Mülakat daveti",
-            snippet: "Seni görüşmeye davet ediyoruz.",
-            folder: "inbox",
-            internal_date: "2027-01-02T10:00:00.000Z",
-            message_type: "interview",
-            confidence: 96,
-            suggested_status: "interview",
-            company: "Acme",
-            role: "Frontend",
-            application_id: "app-1",
-            review_status: "approved",
-            application_status: "interview",
-          }],
+          messages: [
+            {
+              id: "email-1",
+              provider_message_id: "provider-1",
+              provider_thread_id: "thread-1",
+              sender: "Acme <jobs@acme.com>",
+              subject: "Mülakat daveti",
+              snippet: "Seni görüşmeye davet ediyoruz.",
+              folder: "inbox",
+              internal_date: "2027-01-02T10:00:00.000Z",
+              message_type: "interview",
+              confidence: 96,
+              suggested_status: "interview",
+              company: "Acme",
+              role: "Frontend",
+              application_id: "app-1",
+              review_status: "approved",
+              application_status: "interview",
+            },
+            {
+              id: "email-2",
+              provider_message_id: "provider-2",
+              provider_thread_id: null,
+              sender: "Acme <jobs@acme.com>",
+              subject: "CV indirildi",
+              snippet: "CV’niz indirildi.",
+              folder: "inbox",
+              internal_date: "2027-01-02T08:00:00.000Z",
+              message_type: "cv_downloaded",
+              confidence: 94,
+              suggested_status: "in_review",
+              company: "Acme",
+              role: "Frontend",
+              application_id: "app-1",
+              review_status: "approved",
+              application_status: "interview",
+            },
+          ],
           events: [{
             id: "event-1",
             event_type: "status_changed",
@@ -125,7 +147,8 @@ describe("App", () => {
     expect(await screen.findByRole("heading", { name: "Aşamalar ve e-posta gelişmeleri" })).toBeInTheDocument();
     expect(screen.getByText("Başvuruldu → Mülakat")).toBeInTheDocument();
     expect(screen.getByText("Mülakat gelişmesi")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Gmail’de aç" })).toHaveAttribute(
+    expect(screen.getAllByText("CV indirildi")).not.toHaveLength(0);
+    expect(screen.getAllByRole("link", { name: "Gmail’de aç" })[0]).toHaveAttribute(
       "href",
       "https://mail.google.com/mail/u/0/#all/thread-1",
     );
@@ -139,11 +162,11 @@ describe("App", () => {
       const url = String(input);
       if (url === "/api/gmail/messages?offset=0") {
         return Promise.resolve(Response.json({
-          inboxCount: 51,
+          inboxCount: 11,
           sentCount: 0,
-          totalCount: 51,
+          totalCount: 11,
           offset: 0,
-          messages: Array.from({ length: 50 }, (_, index) => ({
+          messages: Array.from({ length: 10 }, (_, index) => ({
             id: `message-${index}`,
             provider_message_id: `provider-${index}`,
             provider_thread_id: `thread-${index}`,
@@ -155,18 +178,18 @@ describe("App", () => {
           })),
         }));
       }
-      if (url === "/api/gmail/messages?offset=50") {
+      if (url === "/api/gmail/messages?offset=10") {
         return Promise.resolve(Response.json({
-          inboxCount: 51,
+          inboxCount: 11,
           sentCount: 0,
-          totalCount: 51,
-          offset: 50,
+          totalCount: 11,
+          offset: 10,
           messages: [{
-            id: "message-50",
-            provider_message_id: "provider-50",
-            provider_thread_id: "thread-50",
+            id: "message-10",
+            provider_message_id: "provider-10",
+            provider_thread_id: "thread-10",
             sender: "Acme",
-            subject: "İleti 50",
+            subject: "İleti 10",
             snippet: "Başvuru güncellemesi",
             folder: "inbox",
             internal_date: "2027-01-02",
@@ -180,9 +203,44 @@ describe("App", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Sonraki" }));
 
-    expect(await screen.findByText("51–51 / 51")).toBeInTheDocument();
-    expect(screen.getByText("İleti 50")).toBeInTheDocument();
-    expect(fetchMock).toHaveBeenCalledWith("/api/gmail/messages?offset=50", { headers: {} });
+    expect(await screen.findByText("11–11 / 11")).toBeInTheDocument();
+    expect(screen.getByText("İleti 10")).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith("/api/gmail/messages?offset=10", { headers: {} });
+  });
+
+  it("shows a Gmail link for a message that needs application matching", async () => {
+    window.location.hash = "mails";
+    const fallback = createAuthenticatedFetch(true);
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === "/api/gmail/review") {
+        return Promise.resolve(Response.json({
+          messages: [{
+            id: "review-email",
+            provider_message_id: "provider-review",
+            provider_thread_id: "thread-review",
+            sender: "Hiring team",
+            subject: "Application progress",
+            snippet: "Your application is being reviewed.",
+            folder: "inbox",
+            internal_date: "2027-01-02",
+            message_type: "in_review",
+            confidence: 90,
+            suggested_status: "in_review",
+            company: "Acme",
+            role: "Frontend",
+          }],
+        }));
+      }
+      return fallback(input, init);
+    }));
+    render(<App />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Kontrol gereken (1)" }));
+
+    expect(await screen.findByRole("link", { name: "Gmail’de aç" })).toHaveAttribute(
+      "href",
+      "https://mail.google.com/mail/u/0/#all/thread-review",
+    );
   });
 
   it("offers Gmail reauthorization without disconnecting the account", async () => {

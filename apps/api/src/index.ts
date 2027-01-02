@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { classifyEmail, inferCompany, inferCompanyFromSubject, inferRole, normalize } from "./classifier";
+import type { EmailClassification } from "./classifier";
 
 type Bindings = {
   DB: D1Database;
@@ -43,6 +44,48 @@ type ApplicationStatus = (typeof applicationStatuses)[number];
 const missingCompany = "Şirket bilgisi bekleniyor";
 const missingRole = "Pozisyon bilgisi bekleniyor";
 const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
+
+function isEmailMessageType(value: string): value is EmailClassification["messageType"] {
+  switch (value) {
+    case "application_received":
+    case "viewed":
+    case "cv_downloaded":
+    case "document_request":
+    case "interview":
+    case "offer":
+    case "rejected":
+    case "in_review":
+    case "general":
+      return true;
+    default:
+      return false;
+  }
+}
+
+function isSuggestedApplicationStatus(
+  value: string | null,
+): value is NonNullable<EmailClassification["suggestedStatus"]> {
+  return value === "applied" || value === "in_review" || value === "action_required"
+    || value === "interview" || value === "offer" || value === "rejected";
+}
+
+function storedBodyClassification(message: {
+  message_type: string | null;
+  confidence: number | null;
+  suggested_status: string | null;
+  evidence: string | null;
+}): EmailClassification | null {
+  if (!message.message_type || !isEmailMessageType(message.message_type)
+    || message.message_type === "general" || message.confidence === null || message.confidence < 70) {
+    return null;
+  }
+  return {
+    messageType: message.message_type,
+    confidence: message.confidence,
+    suggestedStatus: isSuggestedApplicationStatus(message.suggested_status) ? message.suggested_status : null,
+    evidence: message.evidence ?? "E-posta gövdesinden başvuru gelişmesi algılandı",
+  };
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -437,7 +480,7 @@ app.get("/api/gmail/messages", async (context) => {
     "SELECT COUNT(*) AS count FROM email_messages WHERE mail_account_id = ?",
   ).bind(account.id).first<{ count: number }>();
   const messages = await context.env.DB.prepare(
-    "SELECT id, provider_message_id, provider_thread_id, sender, recipients, subject, internal_date, snippet, folder FROM email_messages WHERE mail_account_id = ? ORDER BY internal_date DESC LIMIT 50 OFFSET ?",
+    "SELECT id, provider_message_id, provider_thread_id, sender, recipients, subject, internal_date, snippet, folder, company, role, message_type, application_id FROM email_messages WHERE mail_account_id = ? ORDER BY internal_date DESC LIMIT 10 OFFSET ?",
   ).bind(account.id, offset).all();
 
   return context.json({
@@ -462,7 +505,7 @@ app.post("/api/gmail/classify", async (context) => {
   if (!account) return context.json({ error: "Gmail is not connected" }, 409);
 
   const messages = await context.env.DB.prepare(
-    "SELECT id, provider_thread_id, sender, recipients, subject, snippet, folder, internal_date, company, role, body_application_confirmation FROM email_messages WHERE mail_account_id = ? AND review_status = 'pending' AND classified_at IS NULL ORDER BY internal_date DESC LIMIT 200",
+    "SELECT id, provider_thread_id, sender, recipients, subject, snippet, folder, internal_date, company, role, body_application_confirmation, message_type, confidence, suggested_status, evidence FROM email_messages WHERE mail_account_id = ? AND review_status = 'pending' AND classified_at IS NULL ORDER BY internal_date DESC LIMIT 200",
   ).bind(account.id).all<{
     id: string;
     provider_thread_id: string | null;
@@ -475,6 +518,10 @@ app.post("/api/gmail/classify", async (context) => {
     company: string | null;
     role: string | null;
     body_application_confirmation: number;
+    message_type: string | null;
+    confidence: number | null;
+    suggested_status: string | null;
+    evidence: string | null;
   }>();
   const applications = (await context.env.DB.prepare(
     "SELECT id, company, role FROM applications WHERE user_id = ?",
@@ -494,7 +541,8 @@ app.post("/api/gmail/classify", async (context) => {
         suggestedStatus: "applied" as const,
         evidence: "Başvurunun gönderildiğini/alındığını doğrulayan ileti",
       }
-      : classifyEmail(subject, snippet, sender, message.folder, message.recipients ?? "");
+      : storedBodyClassification(message)
+        ?? classifyEmail(subject, snippet, sender, message.folder, message.recipients ?? "");
     const inferredCompany = message.company
       ?? inferCompany(message.folder === "sent" ? message.recipients ?? "" : sender)
       ?? inferCompanyFromSubject(subject, snippet);
@@ -705,7 +753,7 @@ app.get("/api/gmail/review", async (context) => {
   ).bind(session.user_id).first<{ id: string }>();
   if (!account) return context.json({ messages: [] });
   const messages = await context.env.DB.prepare(
-    "SELECT id, sender, subject, snippet, folder, internal_date, message_type, confidence, suggested_status, evidence, company, role, application_id FROM email_messages WHERE mail_account_id = ? AND message_type IN ('application_received','in_review') AND confidence >= 78 AND review_status = 'pending' ORDER BY confidence DESC, internal_date DESC LIMIT 100",
+    "SELECT id, provider_message_id, provider_thread_id, sender, subject, snippet, folder, internal_date, message_type, confidence, suggested_status, evidence, company, role, application_id FROM email_messages WHERE mail_account_id = ? AND message_type IN ('application_received','in_review') AND confidence >= 78 AND review_status = 'pending' ORDER BY confidence DESC, internal_date DESC LIMIT 100",
   ).bind(account.id).all();
   return context.json({ messages: messages.results ?? [] });
 });
@@ -734,7 +782,7 @@ app.get("/api/gmail/activities", async (context) => {
        LEFT JOIN applications ON applications.id = email_messages.application_id
          AND applications.user_id = email_messages.user_id
        WHERE email_messages.mail_account_id = ?
-         AND email_messages.message_type IN ('application_received','in_review','viewed','document_request','interview','offer','rejected')
+         AND email_messages.message_type IN ('application_received','in_review','viewed','cv_downloaded','document_request','interview','offer','rejected')
          AND email_messages.confidence >= 70
          AND email_messages.review_status != 'dismissed'
        ORDER BY email_messages.internal_date DESC LIMIT 100`,
@@ -894,8 +942,9 @@ app.post("/api/gmail/sync", async (context) => {
     "gönderildi", "iletildi",
     "application received", "application submitted", "submitted", "has been received", "thank you for applying",
     "başvurunuz alındı",
-    "application viewed", "başvurunuz görüntülendi", "application status", "başvuru durumu",
-    "CV incelendi", "özgeçmiş incelendi", "resume viewed", "profile viewed",
+    "application viewed", "application was viewed", "başvurunuz görüntülendi", "başvurunuz incelendi",
+    "application status", "başvuru durumu", "CV incelendi", "özgeçmiş incelendi", "resume viewed",
+    "profile viewed", "CV indirildi", "özgeçmiş indirildi", "resume downloaded", "your resume was downloaded",
     "interview", "mülakat", "assessment", "teklif", "offer", "rejected", "ret",
     "değerlendirme", "next round", "not moving forward",
   ];
@@ -952,13 +1001,6 @@ app.post("/api/gmail/sync", async (context) => {
       payload?: GmailPayloadPart & { headers?: Array<{ name?: string; value?: string }> };
     };
     const headers = new Map((detail.payload?.headers ?? []).map((header) => [header.name?.toLowerCase() ?? "", header.value ?? ""]));
-    const existing = await context.env.DB.prepare(
-      "SELECT 1 FROM email_messages WHERE mail_account_id = ? AND provider_message_id = ?",
-    ).bind(account.id, detail.id ?? message.id).first();
-    if (existing) {
-      duplicates += 1;
-      continue;
-    }
     const subject = headers.get("subject") ?? "";
     const sender = headers.get("from") ?? "";
     const recipients = headers.get("to") ?? "";
@@ -970,16 +1012,69 @@ app.post("/api/gmail/sync", async (context) => {
       && bodyClassification.confidence >= 95
       ? 1
       : 0;
+    const storedClassification = bodyClassification
+      && bodyClassification.messageType !== "general"
+      && bodyClassification.confidence >= 70
+      ? bodyClassification
+      : null;
     const company = inferCompany(cursor.folder === "sent" ? recipients : sender)
       ?? inferCompanyFromSubject(subject, bodyText || detail.snippet || "");
     const role = inferRole(subject, bodyText || detail.snippet || "");
+    const internalDate = detail.internalDate ? new Date(Number(detail.internalDate)).toISOString() : null;
+    const existing = await context.env.DB.prepare(
+      "SELECT id, company, role, review_status FROM email_messages WHERE mail_account_id = ? AND provider_message_id = ?",
+    ).bind(account.id, detail.id ?? message.id).first<{
+      id: string;
+      company: string | null;
+      role: string | null;
+      review_status: string;
+    }>();
+    if (existing) {
+      const bodyClassificationType = existing.review_status !== "dismissed" ? storedClassification : null;
+      const refreshBodySignal = existing.review_status !== "dismissed"
+        && (bodyClassificationType !== null || bodyApplicationConfirmation === 1);
+      await context.env.DB.prepare(
+        `UPDATE email_messages
+         SET provider_thread_id = COALESCE(provider_thread_id, ?),
+             sender = COALESCE(sender, ?),
+             recipients = COALESCE(recipients, ?),
+             subject = COALESCE(subject, ?),
+             internal_date = COALESCE(internal_date, ?),
+             snippet = COALESCE(snippet, ?),
+             company = CASE WHEN company IS NULL OR company = ? THEN COALESCE(?, company) ELSE company END,
+             role = CASE WHEN role IS NULL OR role = ? THEN COALESCE(?, role) ELSE role END,
+             body_application_confirmation = CASE WHEN review_status != 'dismissed' AND ? = 1 THEN 1 ELSE body_application_confirmation END,
+             message_type = CASE WHEN review_status != 'dismissed' AND ? IS NOT NULL THEN ? ELSE message_type END,
+             confidence = CASE WHEN review_status != 'dismissed' AND ? IS NOT NULL THEN ? ELSE confidence END,
+             suggested_status = CASE WHEN review_status != 'dismissed' AND ? IS NOT NULL THEN ? ELSE suggested_status END,
+             evidence = CASE WHEN review_status != 'dismissed' AND ? IS NOT NULL THEN ? ELSE evidence END,
+             classified_at = CASE WHEN review_status = 'pending' AND ? = 1 THEN NULL ELSE classified_at END
+         WHERE id = ?`,
+      ).bind(
+        detail.threadId ?? null,
+        sender || null, recipients || null, subject || null, internalDate, detail.snippet ?? null,
+        missingCompany, company && company !== missingCompany ? company : null,
+        missingRole, role && role !== missingRole ? role : null,
+        bodyApplicationConfirmation,
+        bodyClassificationType?.messageType ?? null, bodyClassificationType?.messageType ?? null,
+        bodyClassificationType?.confidence ?? null, bodyClassificationType?.confidence ?? null,
+        bodyClassificationType?.suggestedStatus ?? null, bodyClassificationType?.suggestedStatus ?? null,
+        bodyClassificationType?.evidence ?? null, bodyClassificationType?.evidence ?? null,
+        refreshBodySignal ? 1 : 0,
+        existing.id,
+      ).run();
+      duplicates += 1;
+      continue;
+    }
     await context.env.DB.prepare(
-      "INSERT INTO email_messages (id, mail_account_id, user_id, provider_message_id, provider_thread_id, sender, recipients, subject, internal_date, snippet, folder, labels, review_status, created_at, company, role, body_application_confirmation) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)",
+      "INSERT INTO email_messages (id, mail_account_id, user_id, provider_message_id, provider_thread_id, sender, recipients, subject, internal_date, snippet, folder, labels, review_status, created_at, company, role, body_application_confirmation, message_type, confidence, suggested_status, evidence) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?)",
     ).bind(
       crypto.randomUUID(), account.id, session.user_id, detail.id ?? message.id, detail.threadId ?? null,
       sender || null, recipients || null, subject || null,
-      detail.internalDate ? new Date(Number(detail.internalDate)).toISOString() : null,
+      internalDate,
       detail.snippet ?? null, cursor.folder, JSON.stringify(detail.labelIds ?? []), now, company, role, bodyApplicationConfirmation,
+      storedClassification?.messageType ?? null, storedClassification?.confidence ?? null,
+      storedClassification?.suggestedStatus ?? null, storedClassification?.evidence ?? null,
     ).run();
     stored += 1;
   }
@@ -1039,7 +1134,27 @@ app.get("/api/applications", async (context) => {
   const result = await context.env.DB.prepare(
     "SELECT * FROM applications WHERE user_id = ? ORDER BY created_at DESC",
   ).bind(userId).all();
-  return context.json({ applications: result.results ?? [] });
+  const responses = await context.env.DB.prepare(
+    `SELECT COUNT(*) AS count
+     FROM applications
+     WHERE user_id = ? AND (
+       status IN ('in_review','action_required','interview','offer','rejected')
+       OR EXISTS (
+         SELECT 1 FROM email_messages
+         WHERE email_messages.application_id = applications.id
+           AND email_messages.user_id = applications.user_id
+           AND email_messages.message_type IN ('in_review','viewed','cv_downloaded','document_request','interview','offer','rejected')
+           AND email_messages.confidence >= 70
+           AND email_messages.review_status != 'dismissed'
+       )
+       OR EXISTS (
+         SELECT 1 FROM application_events
+         WHERE application_events.application_id = applications.id
+           AND application_events.new_status IN ('in_review','action_required','interview','offer','rejected')
+       )
+     )`,
+  ).bind(userId).first<{ count: number }>();
+  return context.json({ applications: result.results ?? [], responseCount: Number(responses?.count ?? 0) });
 });
 
 app.post("/api/applications", async (context) => {

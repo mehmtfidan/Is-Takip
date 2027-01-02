@@ -39,7 +39,7 @@ Başarı; başvuru mesajlarını doğru ayıklamak, aynı şirket/pozisyona ait 
 
 ## Temel Ekranlar
 
-- **Genel Bakış:** Toplam başvuru, yanıt bekleyenler, mülakatlar, sonuçlar, son hareketler ve dikkat gerektiren işler.
+- **Genel Bakış:** Toplam başvuru, benzersiz geri dönüş alınan başvuru sayısı ve oranı, mülakatlar, yanıt bekleyenler ve son hareketler.
 - **Başvurularım:** Şirket, pozisyon, başvuru tarihi, kaynak, durum, CV sürümü ve son hareket; arama ve filtreleme.
 - **Başvuru Detayı:** Özet, ilişkili e-postalar, durum geçmişi, notlar, son tarih ve aksiyon.
 - **E-postalar:** Sinyal taşıyan eşitlenmiş iletileri görme; belirsiz iletiyi mevcut başvuruya bağlama veya yok sayma.
@@ -55,6 +55,7 @@ Mesaj sınıflandırması ile başvuru durumu ayrı kavramlardır. Belirsiz mesa
 | --- | --- |
 | Başvuru alındı | Yeni başvuru oluştur veya mevcut kayda iliştir. |
 | Değerlendiriliyor | Kanıtla ilişkilendir; bekleyen olarak göster. |
+| Başvuru görüntülendi / CV indirildi | E-posta gelişmesi olarak başvuru geçmişinde göster; tek başına kayıtlı durumu değiştirme. |
 | Ek bilgi / belge | Aksiyon oluştur, mümkünse son tarihi çıkar. |
 | Mülakat daveti | Mülakat aşamasını öner; tarih ve saati çıkar, kullanıcıya göster. |
 | Olumlu sonuç | Olumlu gelişme olarak işaretle; kullanıcı onayı iste. |
@@ -72,6 +73,7 @@ Kurallar:
 - Yalnızca başvurunun gönderildiğini/alındığını açıkça doğrulayan ileti otomatik başvuru oluşturabilir. Şirket veya pozisyon çıkarılamazsa düzenlenebilir “bilgi bekleniyor” alanı kullanılır; var olan eşleşmenin durumu otomatik değiştirilmez. Birden fazla mevcut kayıtla eşleşen ileti incelemede kalır.
 - Aynı şirketteki farklı pozisyonlar birleştirilmez. Bir e-posta birden fazla başvuruyla eşleşiyorsa sistem seçim ister.
 - Yalnızca “iş” sözcüğünü içerdiği için mesaj başvuru sayılmaz; bülten, pazarlama, ilan önerisi ve ağ bildirimleri elenir.
+- Geri dönüş sayısı başvuru başına bir kez hesaplanır; sınıflandırılmış ve başvuruya ilişkilendirilmiş yanıt/gelişmeler veya `in_review`, `action_required`, `interview`, `offer`, `rejected` aşamaları sinyal sayılır. Başvuru onayı e-postası tek başına işverenden geri dönüş sayılmaz.
 
 ## Gmail Tarama ve Senkronizasyon
 

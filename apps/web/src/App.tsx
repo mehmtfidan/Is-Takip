@@ -66,7 +66,13 @@ type GmailData = {
   } | null;
 };
 
-const messagePageSize = 50;
+type MailSection = "messages" | "matches";
+type ActivityFilter = "all" | "stages" | "emails";
+
+const applicationPageSize = 10;
+const messagePageSize = 10;
+const reviewPageSize = 10;
+const activityPageSize = 10;
 
 const statuses: Record<ApplicationStatus, string> = {
   applied: "Başvuruldu",
@@ -126,12 +132,20 @@ function messageTypeLabel(messageType: string | null | undefined): string {
     application_received: "Başvuru alındı",
     in_review: "Değerlendirme süreci",
     viewed: "Başvuru görüntülendi",
+    cv_downloaded: "CV indirildi",
     document_request: "Belge veya bilgi talebi",
     interview: "Mülakat gelişmesi",
     offer: "Teklif gelişmesi",
     rejected: "Olumsuz yanıt",
   };
   return messageType ? labels[messageType] ?? "E-posta gelişmesi" : "E-posta gelişmesi";
+}
+
+function gmailMessageUrl(message: Pick<EmailMessage, "provider_thread_id" | "provider_message_id">): string | null {
+  const gmailId = message.provider_thread_id ?? message.provider_message_id;
+  return gmailId
+    ? `https://mail.google.com/mail/u/0/#all/${encodeURIComponent(gmailId)}`
+    : null;
 }
 
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
@@ -173,12 +187,18 @@ export function App() {
     return isPage(hash) ? hash : "dashboard";
   });
   const [applications, setApplications] = useState<Application[]>([]);
+  const [responseCount, setResponseCount] = useState(0);
   const [gmail, setGmail] = useState<GmailData>({ connected: false });
   const [inboxCount, setInboxCount] = useState(0);
   const [sentCount, setSentCount] = useState(0);
   const [messages, setMessages] = useState<EmailMessage[]>([]);
   const [totalMessageCount, setTotalMessageCount] = useState(0);
   const [messageOffset, setMessageOffset] = useState(0);
+  const [mailSection, setMailSection] = useState<MailSection>("messages");
+  const [reviewPage, setReviewPage] = useState(0);
+  const [activityPage, setActivityPage] = useState(0);
+  const [activityFilter, setActivityFilter] = useState<ActivityFilter>("all");
+  const [applicationPage, setApplicationPage] = useState(0);
   const [gmailReviews, setGmailReviews] = useState<EmailMessage[]>([]);
   const [activityEmails, setActivityEmails] = useState<ActivityEmail[]>([]);
   const [applicationEvents, setApplicationEvents] = useState<ApplicationEvent[]>([]);
@@ -201,8 +221,10 @@ export function App() {
   const [notes, setNotes] = useState("");
 
   async function loadApplications(): Promise<void> {
-    const result = await requestJson<{ applications: Application[] }>("/api/applications");
+    const result = await requestJson<{ applications: Application[]; responseCount?: number }>("/api/applications");
     setApplications(result.applications);
+    setResponseCount(result.responseCount
+      ?? result.applications.filter((application) => application.status !== "applied" && application.status !== "withdrawn").length);
   }
 
   async function loadGmailData(offset = 0): Promise<void> {
@@ -500,13 +522,34 @@ export function App() {
     const matchesText = !query || `${application.company} ${application.role}`.toLocaleLowerCase("tr").includes(query);
     return matchesText && (statusFilter === "all" || application.status === statusFilter);
   });
+  const applicationPageCount = Math.max(1, Math.ceil(filteredApplications.length / applicationPageSize));
+  const currentApplicationPage = Math.min(applicationPage, applicationPageCount - 1);
+  const visibleApplications = filteredApplications.slice(
+    currentApplicationPage * applicationPageSize,
+    (currentApplicationPage + 1) * applicationPageSize,
+  );
+  const responseRate = applications.length ? Math.round((responseCount / applications.length) * 100) : 0;
   const waitingCount = applications.filter((item) => item.status === "applied" || item.status === "in_review").length;
   const interviewCount = applications.filter((item) => item.status === "interview").length;
-  const resultCount = applications.filter((item) => item.status === "offer" || item.status === "rejected").length;
   const activityFeed = [
     ...applicationEvents.map((event) => ({ kind: "stage" as const, id: event.id, date: event.created_at, event })),
     ...activityEmails.map((message) => ({ kind: "email" as const, id: message.id, date: message.internal_date ?? "", message })),
   ].sort((a, b) => (Date.parse(b.date) || 0) - (Date.parse(a.date) || 0));
+  const filteredActivityFeed = activityFeed.filter((item) =>
+    activityFilter === "all" || (activityFilter === "stages" ? item.kind === "stage" : item.kind === "email")
+  );
+  const activityPageCount = Math.max(1, Math.ceil(filteredActivityFeed.length / activityPageSize));
+  const currentActivityPage = Math.min(activityPage, activityPageCount - 1);
+  const visibleActivityFeed = filteredActivityFeed.slice(
+    currentActivityPage * activityPageSize,
+    (currentActivityPage + 1) * activityPageSize,
+  );
+  const reviewPageCount = Math.max(1, Math.ceil(gmailReviews.length / reviewPageSize));
+  const currentReviewPage = Math.min(reviewPage, reviewPageCount - 1);
+  const visibleGmailReviews = gmailReviews.slice(
+    currentReviewPage * reviewPageSize,
+    (currentReviewPage + 1) * reviewPageSize,
+  );
 
   function openApplication(applicationId: string): void {
     const application = applications.find((item) => item.id === applicationId);
@@ -539,7 +582,7 @@ export function App() {
       : currentStatus
         ? `Kayıtlı aşama: ${statuses[currentStatus]}`
         : item.message.review_status === "pending" ? "Eşleşme kontrolü" : "Başvuru eşleşmedi";
-    const gmailId = email?.provider_thread_id ?? email?.provider_message_id;
+    const gmailUrl = email ? gmailMessageUrl(email) : null;
 
     return (
       <li className="activity-item" key={`${item.kind}-${item.id}`}>
@@ -574,10 +617,10 @@ export function App() {
                 Başvuruyu düzenle
               </button>
             )}
-            {email && gmailId && (
+            {gmailUrl && (
               <a
                 className="text-button"
-                href={`https://mail.google.com/mail/u/0/#all/${encodeURIComponent(gmailId)}`}
+                href={gmailUrl}
                 target="_blank"
                 rel="noopener noreferrer"
               >
@@ -669,9 +712,9 @@ export function App() {
           <>
             <section className="stats-grid" aria-label="Başvuru özeti">
               <article className="stat-card"><span>Toplam başvuru</span><strong>{applications.length}</strong><small>Kaydettiğin başvurular</small></article>
-              <article className="stat-card"><span>Yanıt bekleyen</span><strong>{waitingCount}</strong><small>Başvuruldu veya değerlendiriliyor</small></article>
+              <article className="stat-card"><span>Geri dönüş alınan</span><strong>{responseCount}</strong><small>{responseRate}% yanıt oranı</small></article>
               <article className="stat-card"><span>Mülakat</span><strong>{interviewCount}</strong><small>Görüşme aşamasındaki başvurular</small></article>
-              <article className="stat-card"><span>Sonuçlanan</span><strong>{resultCount}</strong><small>Teklif veya olumsuz yanıt</small></article>
+              <article className="stat-card"><span>Yanıt bekleyen</span><strong>{waitingCount}</strong><small>Başvuruldu veya değerlendiriliyor</small></article>
             </section>
 
             <div className="dashboard-grid">
@@ -736,15 +779,21 @@ export function App() {
               <div className="section-heading">
                 <div><p className="panel-kicker">TAKİP LİSTESİ</p><h2>Başvurularım</h2></div>
                 <div className="application-heading-actions">
-                  <span className="result-count">{filteredApplications.length} kayıt</span>
+                <span className="result-count">{filteredApplications.length} kayıt</span>
                   <button type="button" className="button button-primary" onClick={focusNewApplicationForm}>+ Yeni başvuru</button>
                 </div>
               </div>
               <div className="filters">
                 <label className="sr-only" htmlFor="application-search">Şirket veya pozisyon ara</label>
-                <input id="application-search" type="search" placeholder="Şirket veya pozisyon ara" value={search} onChange={(event) => setSearch(event.target.value)} />
+                <input id="application-search" type="search" placeholder="Şirket veya pozisyon ara" value={search} onChange={(event) => {
+                  setApplicationPage(0);
+                  setSearch(event.target.value);
+                }} />
                 <label className="sr-only" htmlFor="status-filter">Duruma göre filtrele</label>
-                <select id="status-filter" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
+                <select id="status-filter" value={statusFilter} onChange={(event) => {
+                  setApplicationPage(0);
+                  setStatusFilter(event.target.value);
+                }}>
                   <option value="all">Tüm durumlar</option>
                   {Object.entries(statuses).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
                 </select>
@@ -753,7 +802,7 @@ export function App() {
                 <p className="empty-state">{applications.length ? "Bu filtreyle eşleşen başvuru yok." : "Henüz başvuru eklemedin."}</p>
               ) : (
                 <div className="application-cards">
-                  {filteredApplications.map((application) => (
+                  {visibleApplications.map((application) => (
                     <article className="application-card" key={application.id}>
                       <div className="application-card-main">
                         <div className="company-avatar" aria-hidden="true">{application.company.slice(0, 1).toLocaleUpperCase("tr")}</div>
@@ -771,6 +820,29 @@ export function App() {
                       {application.notes && <p className="application-note">{application.notes}</p>}
                     </article>
                   ))}
+                </div>
+              )}
+              {filteredApplications.length > 0 && (
+                <div className="mail-pagination application-pagination">
+                  <span>{currentApplicationPage * applicationPageSize + 1}–{Math.min((currentApplicationPage + 1) * applicationPageSize, filteredApplications.length)} / {filteredApplications.length}</span>
+                  <div>
+                    <button
+                      type="button"
+                      className="button button-quiet"
+                      disabled={currentApplicationPage === 0}
+                      onClick={() => setApplicationPage(currentApplicationPage - 1)}
+                    >
+                      Önceki
+                    </button>
+                    <button
+                      type="button"
+                      className="button button-quiet"
+                      disabled={currentApplicationPage + 1 >= applicationPageCount}
+                      onClick={() => setApplicationPage(currentApplicationPage + 1)}
+                    >
+                      Sonraki
+                    </button>
+                  </div>
                 </div>
               )}
             </section>
@@ -837,7 +909,26 @@ export function App() {
               <article className="stat-card"><span>Toplam aday ileti</span><strong>{totalMessageCount}</strong><small>Sayfalar halinde görüntülenir</small></article>
             </section>
 
-            <section className="panel email-review">
+            <div className="mail-section-switch" role="group" aria-label="E-posta görünümü">
+              <button
+                type="button"
+                className={mailSection === "messages" ? "active" : ""}
+                aria-pressed={mailSection === "messages"}
+                onClick={() => setMailSection("messages")}
+              >
+                E-postalar ({totalMessageCount})
+              </button>
+              <button
+                type="button"
+                className={mailSection === "matches" ? "active" : ""}
+                aria-pressed={mailSection === "matches"}
+                onClick={() => setMailSection("matches")}
+              >
+                Kontrol gereken ({gmailReviews.length})
+              </button>
+            </div>
+
+            {mailSection === "matches" && <section className="panel email-review">
               <div className="section-heading">
                 <div><p className="panel-kicker">EŞLEŞTİRME KONTROLÜ</p><h2>İlişkilendirilecek iletiler</h2></div>
                 <span className="result-count">{gmailReviews.length} ileti</span>
@@ -847,7 +938,7 @@ export function App() {
                 <p className="empty-state">İlişkilendirme gerektiren ileti yok.</p>
               ) : (
                 <div className="review-list">
-                  {gmailReviews.map((item) => (
+                  {visibleGmailReviews.map((item) => (
                     <article className="review-card" key={item.id}>
                       <div className="review-confidence">{item.confidence ?? "—"}<small>%</small></div>
                       <div className="review-body">
@@ -855,6 +946,11 @@ export function App() {
                         <p className="review-meta">{item.sender || "Gönderen bilinmiyor"}{item.company ? ` · ${item.company}` : ""}{item.role ? ` · ${item.role}` : ""}</p>
                         {item.evidence && <p className="review-evidence">{item.evidence}</p>}
                         {item.snippet && <p className="email-snippet">{item.snippet}</p>}
+                        {gmailMessageUrl(item) && (
+                          <a className="text-button" href={gmailMessageUrl(item) ?? undefined} target="_blank" rel="noopener noreferrer">
+                            Gmail’de aç
+                          </a>
+                        )}
                         <ReviewActions item={item} applications={applications} statuses={statuses} onDone={refreshAfterReview} />
                       </div>
                       <span className="status-badge status-pending">{item.suggested_status ? statuses[item.suggested_status] : "İncele"}</span>
@@ -862,34 +958,46 @@ export function App() {
                   ))}
                 </div>
               )}
-            </section>
+              {gmailReviews.length > 0 && (
+                <div className="mail-pagination">
+                  <span>{currentReviewPage * reviewPageSize + 1}–{Math.min((currentReviewPage + 1) * reviewPageSize, gmailReviews.length)} / {gmailReviews.length}</span>
+                  <div>
+                    <button type="button" className="button button-quiet" disabled={currentReviewPage === 0} onClick={() => setReviewPage(currentReviewPage - 1)}>Önceki</button>
+                    <button type="button" className="button button-quiet" disabled={currentReviewPage + 1 >= reviewPageCount} onClick={() => setReviewPage(currentReviewPage + 1)}>Sonraki</button>
+                  </div>
+                </div>
+              )}
+            </section>}
 
-            <section className="panel scanned-mails">
+            {mailSection === "messages" && <section className="panel scanned-mails">
               <div className="section-heading"><div><p className="panel-kicker">EŞİTLENEN ADAYLAR</p><h2>Başvuruyla ilişkili e-postalar</h2></div><span className="result-count">{totalMessageCount} ileti</span></div>
               {messages.length === 0 ? <p className="empty-state">Henüz taranan mesaj yok.</p> : (
                 <>
                   <div className="mail-list">
-                    {messages.map((message) => (
-                      <article className="mail-row" key={message.id}>
-                        <span className={`folder-badge ${message.folder === "sent" ? "sent" : ""}`}>{message.folder === "sent" ? "Gönderilen" : "Gelen"}</span>
-                        <div className="mail-content">
-                          <strong>{message.subject || "Konu yok"}</strong>
-                          <span>{message.sender || "Gönderen bilinmiyor"}</span>
-                          {message.snippet && <p>{message.snippet}</p>}
-                          {(message.provider_thread_id || message.provider_message_id) && (
-                            <a
-                              className="text-button"
-                              href={`https://mail.google.com/mail/u/0/#all/${encodeURIComponent(message.provider_thread_id ?? message.provider_message_id ?? "")}`}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                            >
-                              Gmail’de aç
-                            </a>
-                          )}
-                        </div>
-                        <time>{formatDate(message.internal_date)}</time>
-                      </article>
-                    ))}
+                    {messages.map((message) => {
+                      const gmailUrl = gmailMessageUrl(message);
+                      return (
+                        <article className="mail-row" key={message.id}>
+                          <span className={`folder-badge ${message.folder === "sent" ? "sent" : ""}`}>{message.folder === "sent" ? "Gönderilen" : "Gelen"}</span>
+                          <div className="mail-content">
+                            <strong>{message.subject || "Konu yok"}</strong>
+                            <span>{message.sender || "Gönderen bilinmiyor"}</span>
+                            {(message.company || message.role) && <p className="mail-association">{[message.company, message.role].filter(Boolean).join(" · ")}</p>}
+                            {message.message_type && <p className="mail-type">{messageTypeLabel(message.message_type)}</p>}
+                            {message.snippet && <p>{message.snippet}</p>}
+                            {message.application_id && (
+                              <button type="button" className="text-button" onClick={() => {
+                                if (message.application_id) openApplication(message.application_id);
+                              }}>
+                                Başvuruyu düzenle
+                              </button>
+                            )}
+                            {gmailUrl && <a className="text-button" href={gmailUrl} target="_blank" rel="noopener noreferrer">Gmail’de aç</a>}
+                          </div>
+                          <time>{formatDate(message.internal_date)}</time>
+                        </article>
+                      );
+                    })}
                   </div>
                   <div className="mail-pagination">
                     <span>{messageOffset + 1}–{Math.min(messageOffset + messages.length, totalMessageCount)} / {totalMessageCount}</span>
@@ -914,7 +1022,7 @@ export function App() {
                   </div>
                 </>
               )}
-            </section>
+            </section>}
           </>
         )}
 
@@ -922,13 +1030,40 @@ export function App() {
           <section className="panel email-activities">
             <div className="section-heading">
               <div><p className="panel-kicker">BAŞVURU GEÇMİŞİ</p><h2>Aşamalar ve e-posta gelişmeleri</h2></div>
-              <span className="result-count">{activityFeed.length} aktivite</span>
+              <div className="activity-controls">
+                <span className="result-count">{filteredActivityFeed.length} aktivite</span>
+                <label className="sr-only" htmlFor="activity-filter">Aktivite türü</label>
+                <select
+                  id="activity-filter"
+                  value={activityFilter}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    if (value === "all" || value === "stages" || value === "emails") {
+                      setActivityFilter(value);
+                      setActivityPage(0);
+                    }
+                  }}
+                >
+                  <option value="all">Tüm aktiviteler</option>
+                  <option value="stages">Aşama değişiklikleri</option>
+                  <option value="emails">E-posta gelişmeleri</option>
+                </select>
+              </div>
             </div>
-            <p className="data-scope-note">Tüm kaydedilmiş aşama değişiklikleri ve son 100 sınıflandırılmış e-posta gelişmesi burada. E-postadaki öneri tek başına başvuru durumunu değiştirmez.</p>
-            {activityFeed.length === 0 ? (
+            <p className="data-scope-note">Kaydedilmiş aşama değişiklikleri ve son 100 sınıflandırılmış e-posta gelişmesi burada. E-postadaki öneri tek başına başvuru durumunu değiştirmez.</p>
+            {filteredActivityFeed.length === 0 ? (
               <p className="empty-state">Başvuru geçmişi veya eşleşen e-posta gelişmesi henüz yok.</p>
             ) : (
-              <ul className="activity-list">{activityFeed.map(renderActivityItem)}</ul>
+              <>
+                <ul className="activity-list">{visibleActivityFeed.map(renderActivityItem)}</ul>
+                <div className="mail-pagination">
+                  <span>{currentActivityPage * activityPageSize + 1}–{Math.min((currentActivityPage + 1) * activityPageSize, filteredActivityFeed.length)} / {filteredActivityFeed.length}</span>
+                  <div>
+                    <button type="button" className="button button-quiet" disabled={currentActivityPage === 0} onClick={() => setActivityPage(currentActivityPage - 1)}>Önceki</button>
+                    <button type="button" className="button button-quiet" disabled={currentActivityPage + 1 >= activityPageCount} onClick={() => setActivityPage(currentActivityPage + 1)}>Sonraki</button>
+                  </div>
+                </div>
+              </>
             )}
           </section>
         )}

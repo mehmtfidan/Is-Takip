@@ -123,9 +123,16 @@ describe("Gmail synchronization", () => {
       "INSERT INTO sync_state (id, user_id, mail_account_id, status, updated_at) VALUES ('sync-a', 'a', 'm-a', 'idle', '2027')",
     ).run();
     db.sqlite.prepare("UPDATE email_messages SET review_status = 'dismissed' WHERE id = 'e-a'").run();
+    db.sqlite.prepare(
+      "INSERT INTO email_messages (id, mail_account_id, user_id, provider_message_id, folder, created_at, review_status) VALUES ('old-download', 'm-a', 'a', 'gmail-download', 'inbox', '2026', 'pending')",
+    ).run();
 
     const listUrls: URL[] = [];
     const bodyData = btoa("Your application for Senior Backend Engineer at Acme has been received.")
+      .replace(/\+/gu, "-")
+      .replace(/\//gu, "_")
+      .replace(/=+$/u, "");
+    const downloadedBodyData = btoa("Your CV has been downloaded. Position: Senior Backend Engineer.")
       .replace(/\+/gu, "-")
       .replace(/\//gu, "_")
       .replace(/=+$/u, "");
@@ -137,9 +144,28 @@ describe("Gmail synchronization", () => {
       if (url.includes("/messages?")) {
         listUrls.push(new URL(url));
         if (listUrls.length === 1) {
-          return Promise.resolve(Response.json({ messages: [{ id: "gmail-message" }], nextPageToken: "page-2" }));
+          return Promise.resolve(Response.json({
+            messages: [{ id: "gmail-message" }, { id: "gmail-download" }],
+            nextPageToken: "page-2",
+          }));
         }
         return Promise.resolve(Response.json({ messages: [] }));
+      }
+      if (url.includes("/messages/gmail-download?")) {
+        return Promise.resolve(Response.json({
+          id: "gmail-download",
+          threadId: "gmail-thread",
+          internalDate: String(Date.parse("2026-12-24T09:00:00.000Z")),
+          snippet: "Your application is progressing.",
+          payload: {
+            mimeType: "text/plain",
+            body: { data: downloadedBodyData },
+            headers: [
+              { name: "From", value: "Recruiting <jobs@acme.com>" },
+              { name: "Subject", value: "Application progress" },
+            ],
+          },
+        }));
       }
       if (url.includes("/messages/gmail-message?")) {
         return Promise.resolve(Response.json({
@@ -175,17 +201,38 @@ describe("Gmail synchronization", () => {
     expect(queries.map((query) => /in:inbox/u.test(query) ? "inbox" : "sent"))
       .toEqual(["inbox", "inbox", "sent"]);
     expect(queries[0]).toContain("\"kadro\"");
+    expect(queries[0]).toContain("\"CV indirildi\"");
     expect(listUrls[1].searchParams.get("pageToken")).toBe("page-2");
     expect(db.sqlite.prepare("SELECT company, role, body_application_confirmation FROM email_messages WHERE provider_message_id = 'gmail-message'").get())
       .toEqual({ company: "Acme", role: "Senior Backend Engineer", body_application_confirmation: 1 });
+    expect(db.sqlite.prepare("SELECT company, role, message_type, confidence FROM email_messages WHERE provider_message_id = 'gmail-download'").get())
+      .toEqual({ company: "acme", role: "Senior Backend Engineer", message_type: "cv_downloaded", confidence: 94 });
     const classified = await call("a", "/api/gmail/classify");
-    expect(await classified.json()).toMatchObject({ autoCreated: 1 });
+    expect(await classified.json()).toMatchObject({ autoCreated: 1, classified: 2 });
     expect(db.sqlite.prepare("SELECT company, role FROM applications WHERE user_id = 'a'").get())
       .toEqual({ company: "Acme", role: "Senior Backend Engineer" });
+    expect(db.sqlite.prepare("SELECT application_id, message_type FROM email_messages WHERE provider_message_id = 'gmail-download'").get())
+      .toEqual({ application_id: expect.any(String), message_type: "cv_downloaded" });
+    const applications = await call("a", "/api/applications", undefined, "GET");
+    expect(await applications.json()).toMatchObject({ responseCount: 1 });
   });
 });
 
 describe("Gmail review", () => {
+  it("includes Gmail message IDs for review links", async () => {
+    db.sqlite.prepare(
+      "UPDATE email_messages SET provider_thread_id = ?, message_type = ?, confidence = ?, review_status = ? WHERE id = 'e-a'",
+    ).run("thread-a", "in_review", 90, "pending");
+
+    const response = await call("a", "/api/gmail/review", undefined, "GET");
+    const result = await response.json() as { messages: Array<{ provider_message_id: string; provider_thread_id: string }> };
+
+    expect(result.messages).toContainEqual(expect.objectContaining({
+      provider_message_id: "p-a",
+      provider_thread_id: "thread-a",
+    }));
+  });
+
   it("does not create an application from an unconfirmed email", async () => {
     const response = await call("a", "/api/gmail/review/e-a/approve", { company: "Acme", role: "Frontend" });
     expect(response.status).toBe(400);
@@ -254,16 +301,16 @@ describe("Gmail message and activity views", () => {
     const insert = db.sqlite.prepare(
       "INSERT INTO email_messages (id, mail_account_id, user_id, provider_message_id, folder, created_at) VALUES (?, 'm-a', 'a', ?, 'inbox', '2027')",
     );
-    for (let index = 0; index < 50; index += 1) insert.run(`page-${index}`, `provider-${index}`);
+    for (let index = 0; index < 10; index += 1) insert.run(`page-${index}`, `provider-${index}`);
 
     const first = await call("a", "/api/gmail/messages?offset=0", undefined, "GET");
-    const second = await call("a", "/api/gmail/messages?offset=50", undefined, "GET");
+    const second = await call("a", "/api/gmail/messages?offset=10", undefined, "GET");
     const firstPage = await first.json() as { messages: unknown[]; totalCount: number; offset: number; inboxCount: number };
     const secondPage = await second.json() as { messages: unknown[]; totalCount: number; offset: number };
 
-    expect(firstPage).toMatchObject({ totalCount: 51, offset: 0, inboxCount: 51 });
-    expect(firstPage.messages).toHaveLength(50);
-    expect(secondPage).toMatchObject({ totalCount: 51, offset: 50 });
+    expect(firstPage).toMatchObject({ totalCount: 11, offset: 0, inboxCount: 11 });
+    expect(firstPage.messages).toHaveLength(10);
+    expect(secondPage).toMatchObject({ totalCount: 11, offset: 10 });
     expect(secondPage.messages).toHaveLength(1);
 
     const invalid = await call("a", "/api/gmail/messages?offset=-1", undefined, "GET");

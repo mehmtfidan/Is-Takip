@@ -1,5 +1,5 @@
 export type EmailClassification = {
-  messageType: "application_received" | "viewed" | "document_request" | "interview" | "offer" | "rejected" | "in_review" | "general";
+  messageType: "application_received" | "viewed" | "cv_downloaded" | "document_request" | "interview" | "offer" | "rejected" | "in_review" | "general";
   confidence: number;
   suggestedStatus: "applied" | "in_review" | "action_required" | "interview" | "offer" | "rejected" | null;
   evidence: string;
@@ -23,7 +23,7 @@ const platformDomains = [
 ] as const;
 
 export function normalize(value: string): string {
-  return value.replace(/[İIı]/g, "i").toLowerCase();
+  return value.replace(/[İIı]/g, "i").replace(/[’‘]/g, "'").toLowerCase();
 }
 
 export function classifyEmail(
@@ -127,7 +127,32 @@ export function classifyEmail(
       evidence: "Belge/bilgi talebi sinyali",
     };
   }
-  if (jobContext && has(["görüntülendi", "goruntulendi", "viewed", "incelendi", "resume viewed", "profile viewed"])) {
+  if (has([
+    "cv indirildi",
+    "cv'niz indirildi",
+    "cv has been downloaded",
+    "cv was downloaded",
+    "cv downloaded",
+    "özgeçmiş indirildi",
+    "özgeçmişiniz indirildi",
+    "resume has been downloaded",
+    "your resume was downloaded",
+    "resume was downloaded",
+    "resume downloaded",
+    "downloaded your resume",
+  ])) {
+    return {
+      messageType: "cv_downloaded",
+      confidence: 94,
+      suggestedStatus: "in_review",
+      evidence: "CV/özgeçmişin indirildiği sinyali",
+    };
+  }
+  const viewedContext = jobContext || has(["cv", "özgeçmiş", "resume", "profile"]);
+  if (viewedContext && has([
+    "görüntülendi", "goruntulendi", "viewed", "incelendi", "resume viewed", "profile viewed",
+    "application was viewed", "your application viewed", "başvurunuz incelendi",
+  ])) {
     return {
       messageType: "viewed",
       confidence: 88,

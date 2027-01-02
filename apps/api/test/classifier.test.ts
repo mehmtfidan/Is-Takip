@@ -45,6 +45,15 @@ describe("classifyEmail", () => {
     expect(result).toMatchObject({ messageType: "application_received", confidence: 96, suggestedStatus: "applied" });
   });
 
+  it.each([
+    ["Başvuru durumunuz", "Başvurunuz görüntülendi."],
+    ["Application update", "Your application was viewed by the hiring team."],
+    ["Recruiting update", "Your CV has been downloaded."],
+    ["İşe alım süreci", "Özgeçmişiniz indirildi."],
+  ])("detects an employer-side application development: %s", (subject, body) => {
+    expect(type(subject, body)).toMatch(/^(viewed|cv_downloaded)$/u);
+  });
+
   it("does not treat a failed submission as a confirmed application", () => {
     expect(type("Your application was not submitted for the Frontend Engineer position"))
       .not.toBe("application_received");
